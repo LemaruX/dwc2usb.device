@@ -237,7 +237,20 @@ the USB stack.
   the Pi 3B's onboard Ethernet to Poseidon through this driver, and his
   [arm-intc.library](https://github.com/flype44/arm-intc.library) brings
   shared interrupt handling to the Pi 3 family.
+- **Michal Schulz**, for Emu68 and its devicetree.resource, which this driver
+  uses to find the USB hardware.
+- **Rondoval**, for emu68-common, whose reset guard this driver uses.
 - Everyone who has tested the driver and sent reports.
+
+
+## Contributing and forks
+
+Whatever the licence allows, I would be grateful if you sent changes and
+improvements back to this project, as a pull request or an issue, so that
+everyone gets them.
+
+If you fork it into a project of your own, please give it a different name:
+two different drivers called dwc2usb.device would be confusing for everyone.
 
 
 ## Author
@@ -246,8 +259,9 @@ Copyright (c) 2026 Leigh "Lemaru" Russ.
 
 Developed with the assistance of Claude AI (Anthropic).
 
-Free to download and use. The source code is licensed under the Mozilla
-Public License 2.0 and will be published later.
+Free to download and use. The source code is in this repository, licensed
+under the Mozilla Public License 2.0 - see [BUILDING.md](BUILDING.md) to
+build it.
 
 If you find it useful and want to support its development:
 

@@ -1,0 +1,7 @@
+# Every text file is LF in the working tree too, whatever core.autocrlf says:
+# the Makefile, shell scripts and the AmigaDOS script break with CRLF.
+* text=auto eol=lf
+
+# Amiga icons and binaries are never line-end converted.
+*.info binary
+*.device binary

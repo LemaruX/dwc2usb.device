@@ -1,0 +1,21 @@
+License
+
+This repository is distributed under a dual-license model:
+
+- Mozilla Public License 2.0
+- GNU General Public License, version 2.0 or later
+
+In SPDX form, files use:
+
+- `MPL-2.0 OR GPL-2.0+`
+
+How to read this repository:
+
+- The top-level repository presentation is dual-license.
+- Individual source files carry SPDX headers and remain the authoritative statement for file-level licensing.
+- When combining or redistributing files, comply with the license terms indicated by those file-level SPDX headers.
+
+Relevant license texts:
+
+- MPL 2.0: https://www.mozilla.org/MPL/2.0/
+- GPL 2.0: https://www.gnu.org/licenses/old-licenses/gpl-2.0.html

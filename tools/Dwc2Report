@@ -1,0 +1,73 @@
+; SPDX-License-Identifier: MPL-2.0
+; Copyright (c) 2026 Leigh "Lemaru" Russ
+;
+; This Source Code Form is subject to the terms of the Mozilla Public
+; License, v. 2.0. If a copy of the MPL was not distributed with this
+; file, You can obtain one at https://mozilla.org/MPL/2.0/.
+;
+; Dwc2Report - collect everything a dwc2usb.device problem report needs
+; into ONE file in RAM:, named by date and time. Double-click its icon
+; (it runs through C:IconX) or type Execute Dwc2Report in a shell.
+;
+; Run it once, straight after the problem: the stack's error log empties
+; as it is read, so a second run has nothing to show there.
+;
+; Works with Poseidon (PsdDevlister, PsdErrorlog) and Neptune (USBList,
+; USBErrorlog). Dwc2Diag STACK says which one is running; only that stack's
+; commands are run, so a stack that is not running is never started.
+
+FailAt 21
+
+; Dwc2Diag from the archive's C/ folder, else beside this script, else C:.
+; The copy that came with this script first: an older one installed in C:
+; may lack commands this script uses (SYSTEM, STACK).
+Set diag C/Dwc2Diag
+If NOT EXISTS C/Dwc2Diag
+  Set diag Dwc2Diag
+  If NOT EXISTS Dwc2Diag
+    Set diag C:Dwc2Diag
+    If NOT EXISTS C:Dwc2Diag
+      RequestChoice "dwc2usb report" "Dwc2Diag was not found.*N*NCopy C/Dwc2Diag from the dwc2usb archive to C:*Nand run this again." "OK" >NIL:
+      Quit 10
+    EndIf
+  EndIf
+EndIf
+
+Set stamp `$diag dwc2usb.device STAMP`
+Set stack `$diag dwc2usb.device STACK`
+Set out "RAM:dwc2report-$stamp.txt"
+
+Echo "dwc2usb.device problem report, $stamp (USB stack: $stack)" >"$out"
+Echo "" >>"$out"
+Echo "=== PROBE ===" >>"$out"
+$diag dwc2usb.device PROBE >>"$out"
+Echo "" >>"$out"
+Echo "=== SYSTEM ===" >>"$out"
+$diag dwc2usb.device SYSTEM >>"$out"
+Echo "" >>"$out"
+Echo "=== LOG ===" >>"$out"
+$diag dwc2usb.device LOG >>"$out"
+Echo "" >>"$out"
+Echo "=== TRACE ===" >>"$out"
+$diag dwc2usb.device TRACE >>"$out"
+Echo "" >>"$out"
+
+If "$stack" EQ "neptune"
+  Echo "=== USBList ===" >>"$out"
+  USBList >>"$out"
+  Echo "" >>"$out"
+  Echo "=== USBErrorlog ===" >>"$out"
+  USBErrorlog >>"$out"
+Else
+  If "$stack" EQ "poseidon"
+    Echo "=== PsdDevlister ===" >>"$out"
+    PsdDevlister >>"$out"
+    Echo "" >>"$out"
+    Echo "=== PsdErrorlog ===" >>"$out"
+    PsdErrorlog >>"$out"
+  Else
+    Echo "=== No USB stack running (neither Poseidon nor Neptune) ===" >>"$out"
+  EndIf
+EndIf
+
+RequestChoice "dwc2usb report" "Report saved as*N*N$out*N*NPlease attach this file to your problem report." "OK" >NIL:
