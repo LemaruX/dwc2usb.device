@@ -4,6 +4,31 @@ What changed in each release, newest first. The README describes the current
 version; known problems are in [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
 
 
+## 0.12
+
+- **One driver file for disk and Kickstart ROM.** The same
+  `dwc2usb.device` can now also be built into a custom Kickstart ROM. It has
+  no writable data, starts before Poseidon at boot (the USB controller is only
+  started when the stack first opens it) and cannot be unloaded from the ROM.
+  Loaded from `DEVS:USBHardware` it behaves exactly as before. The design was
+  contributed by flype.
+- **Neptune** (the renamed Poseidon 6.x) is supported by the report tools:
+  `Dwc2Report` and `Dwc2Diag` recognise it and collect its device list and
+  log.
+- **More robust with fussier hubs.** The USB port's timing calibration is set
+  to its maximum, a transfer that misses its slot in a USB frame is retried
+  instead of counted as an error, and several replies from devices behind a
+  hub can be collected at once.
+- **Fixed: a transfer that finished at the very moment it was being stopped
+  could be thrown away.** It is now kept.
+- **Fixed: closing the driver while audio was still playing** did not stop
+  the audio stream cleanly. It now does.
+- **Dwc2Diag**: `SYSTEM` now warns about an old input.device that stops the
+  keyboard and USB input after a warm reset.
+
+Everything else behaves as in 0.11. Tested with Poseidon 6.2.
+
+
 ## 0.11
 
 - **USB drives read about 70% faster.** Measured on the same stick and hub:

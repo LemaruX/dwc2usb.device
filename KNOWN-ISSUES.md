@@ -39,6 +39,23 @@ a noticeable share of the machine while audio plays. It has no effect on the
 sound, but other programs get less CPU in the meantime.
 
 
+## A USB sound card can use CPU even when nothing is playing
+
+Most USB sound cards also have a small "HID" part for their volume and mute
+buttons, and Poseidon's hid.class checks those buttons for presses. Some cards
+ask to be checked every 1 or 2 milliseconds. On this hardware every check
+costs CPU time even when no button is pressed, so with such a card plugged
+straight into the Pi's port the driver can use around 15-20% of the machine
+while the card sits idle. Behind a hub the buttons are checked less often
+(see "Devices behind a hub are checked at most every 8ms"), so the cost there
+is much smaller.
+
+**If you don't use the card's own buttons, you can switch this off:** in
+Trident, double-click the sound card in the device list (or select it and
+choose Info), then use **Release Binding** on its HID line. Playback is not
+affected; only the card's hardware volume and mute buttons stop working. You
+may need to do this again after reconnecting the card or restarting.
+
 ## Audio: clicks when the machine is very busy
 
 ### How to tell what you are hearing
@@ -218,6 +235,25 @@ and lower Volume and Gain, for example to -20 dB. Music players like AmigaAMP
 use their own channels and are not affected by this setting.
 
 
+## Not this driver: keyboard and USB input stop after Ctrl-Amiga-Amiga
+
+USB mouse and keyboard (and the Amiga keyboard) stop working after
+Ctrl-Amiga-Amiga. Older Poseidon installers added
+`PsdLoadModule DEVS:input.device QUIET ;Added by Poseidon-Installer` at the
+top of `S:Startup-Sequence`. It loads an old input.device (version 50.26,
+from 2003) that stays in memory across resets. On OS 3.2, after a warm reset
+it replaces the system's input.device, and keyboard and USB input stop
+working until you switch the machine off and on. A cold boot is not affected.
+Newer Poseidon versions don't add the line but don't remove it either, so it
+survives upgrades.
+
+To check: after a warm reset, type `Version input.device` - 50.26 means you
+have this problem. `Dwc2Diag dwc2usb.device SYSTEM` (and so every
+`Dwc2Report`) also warns about it. To fix: put a `;` at the start of that
+line, save, and power cycle. OS 3.2's own input.device works with all current
+Poseidon versions.
+
+
 ## Not this driver: USB sticks slower under Poseidon 6.x
 
 Under Poseidon 6.x a FAT-formatted USB stick reads and writes at half the
@@ -225,10 +261,12 @@ speed it does under Poseidon 4.5, or worse: with this driver a stick that
 reads at 2.5 MB/s under 4.5's settings managed under 1 MB/s through 6.2's own
 mount. The cause is two settings Poseidon 6.x's `massstorage.class` gives the
 filesystem when it mounts a stick, and it happens with the Emu68 xHCI driver
-too (there the gain from fixing it was 2.5x). It has been reported to
-Poseidon's maintainer with a suggested fix and measurements. Nothing in this
-driver can change it, and the faster transfers of 0.5 and 0.11 only show in
-full once it is fixed.
+too (there the gain from fixing it was 2.5x). Nothing in this driver can
+change it.
+
+**Neptune 6.3 (the renamed Poseidon 6.x) has the fix**: its mounter no longer
+gives the filesystem those settings. With Poseidon 6.1 or 6.2 the problem
+remains.
 
 
 ## Not this driver: no icon for a stick plugged back in after USB > Eject

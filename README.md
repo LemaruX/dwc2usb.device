@@ -1,27 +1,37 @@
 # dwc2usb.device
 
-A USB host controller driver for **Poseidon**, for Amigas accelerated by a
-**PiStorm running Emu68** on a **Raspberry Pi 3-family** board (Pi Zero 2 W,
-Pi 3A+). It drives the Pi's own USB port, the Synopsys DWC2 controller, so
-Poseidon can use keyboards, mice, hubs, mass storage and USB audio through it.
+A USB host controller driver for **Poseidon** (and **Neptune**), for Amigas
+accelerated by a **PiStorm running Emu68** on a **Raspberry Pi 3-family**
+board (Pi Zero 2 W, Pi 3A+, Pi 3B). It drives the Pi's own USB controller, the
+Synopsys DWC2, so the USB stack can use keyboards, mice, hubs, mass storage,
+USB audio and more through it.
 
-**Version 0.11, build 1235. This is a test release.** It works well on the
+**Version 0.12, build 1636. This is a test release.** It works well on the
 machines it has been tested on, but it has not seen many setups yet. Reports
 are welcome: see [Reporting a problem](#reporting-a-problem).
 
 Pi 4 / CM4 users do not need this: use the Emu68 xHCI driver instead.
 
 
-## What's new in 0.11
+## What's new in 0.12
 
-- **USB drives read about 70% faster.** Measured on the same stick and hub:
-  large files read at about 23 MB/s instead of 13.4, and small reads at about
-  15.5 MB/s instead of 9.2. Data read from a drive is now passed to programs
-  much more efficiently, which also leaves a little more CPU for other
-  programs while a drive is being read.
-
-Writing is unchanged (it is limited by the USB stick itself), and everything
-else behaves as in 0.10. Tested with Poseidon 6.2.
+- **One driver file for disk and Kickstart ROM.** The same
+  `dwc2usb.device` can now also be built into a custom Kickstart ROM, for
+  people who make their own (see [Using it from a Kickstart
+  ROM](#using-it-from-a-kickstart-rom)). Loaded from `DEVS:USBHardware` it
+  behaves exactly as before.
+- **Neptune** (the renamed Poseidon 6.x) is supported by the report tools:
+  `Dwc2Report` and `Dwc2Diag` recognise it and collect its device list and
+  log.
+- **More robust with fussier hubs.** Small changes to how the driver times
+  and retries transfers to devices behind a hub, and to the USB port's timing
+  calibration.
+- **Fixed: a transfer that finished at the very moment it was being stopped
+  could be thrown away.** It is now kept.
+- **Fixed: closing the driver while audio was still playing** did not stop
+  the audio stream cleanly. It now does.
+- **Dwc2Diag** `SYSTEM` now warns about an old input.device that stops the
+  keyboard and USB input after a warm reset (see Known issues).
 
 The changes in earlier versions are listed in [CHANGES.md](CHANGES.md).
 
@@ -37,41 +47,42 @@ The changes in earlier versions are listed in [CHANGES.md](CHANGES.md).
 - **USB audio** through `usbaudio.class` and AHI: directly on the Pi's port,
   behind a full-speed hub, or behind a high-speed hub.
 - **Mass storage**: with large files, up to about 23 MB/s reading and
-  12 MB/s writing with a USB 2.0 stick behind a hub (Poseidon 4.5, or 6.x
-  once its stick-speed problem is fixed - see Known issues). A USB CD-ROM
-  has also been used.
+  12 MB/s writing with a USB 2.0 stick behind a hub (Poseidon 4.5, or a 6.x
+  stack with the stick-speed fix - see Known issues). A USB CD-ROM has also
+  been used.
+- **Reported by users:** a **Logitech C505e webcam** with a live picture in
+  Neptune's USBVideo, and the **Pi 3B's onboard Ethernet** (LAN9514) with
+  flype's [smsc95xx.class](https://github.com/flype44/smsc95xx.class) for
+  Poseidon 4.x.
 
 ### Tested with
 
 | | |
 |---|---|
-| Pi boards | Pi Zero 2 W, Pi 3A+ |
+| Pi boards | Pi Zero 2 W, Pi 3A+; Pi 3B reported working |
 | Emu68 | 1.0.7 |
 | AmigaOS | 3.2 |
-| Poseidon | 4.5, 6.1 and 6.2 |
+| USB stack | Poseidon 4.5, 6.1 and 6.2; Neptune 6.3 reported working |
 | Devices | SanDisk Cruzer Fit, Lexar and Kingston DataTraveler 3.0 USB sticks, Logitech USB mouse, Logitech Unifying receiver (K400 keyboard), IBM USB keyboard with TrackPoint, two different USB sound cards, a USB CD-ROM, USB 2.0 hubs with Terminus (1A40:0101), 214B:7260, WCH (1A86:8098) and Genesys (05E3:0608) chips |
 | Hubs found faulty | Genesys 05E3:0610 ("USB2.1 Hub") - see Known issues |
-
-The Pi 3B and 3B+ have not been tested. Their ports sit behind an onboard
-high-speed hub, which this driver supports for audio as well.
 
 
 ## Requirements
 
 - A PiStorm with a Pi Zero 2 W or Pi 3-family board, running **Emu68**.
-- **Poseidon** (4.5 or later) installed and working.
-- For audio: **AHI**, and a USB sound card that Poseidon's `usbaudio.class`
+- **Poseidon** (4.5 or later) or **Neptune**, installed and working.
+- For audio: **AHI**, and a USB sound card that the stack's `usbaudio.class`
   supports.
 - On a Pi Zero 2 W, an **OTG adapter** for its single data port.
 - **A powered hub when you use more than one device.** The Pi's port cannot
   power a hub full of devices reliably: with a bus-powered hub, plugging in or
   pulling out a USB stick can make other devices on the hub briefly lose power
-  and reset (a mouse stops responding until Poseidon restarts it, for
+  and reset (a mouse stops responding until the stack restarts it, for
   example).
 
 **Use only one driver for the Pi's USB port.** If you have another driver for
-it installed, remove or disable it in Trident first. Two drivers must never
-run the same controller.
+it installed, remove or disable it first. Two drivers must never run the same
+controller.
 
 
 ## Installing
@@ -79,7 +90,8 @@ run the same controller.
 1. Copy `Devs/USBHardware/dwc2usb.device` to `DEVS:USBHardware/`.
 2. Copy `C/Dwc2Diag` to `C:`, and `Dwc2Report` with its icon anywhere you
    like (the Workbench, for example). Both are only needed to report problems.
-3. Open **Trident**, go to the **Hardware** page, add a new entry, pick
+3. Add the driver in the stack's settings program - **Trident** for Poseidon,
+   **NeptuneUSB** for Neptune: on the **Hardware** page add a new entry, pick
    `DEVS:USBHardware/dwc2usb.device`, unit **0**, and bring it online.
    Save the settings if you want it started at every boot.
 
@@ -90,7 +102,9 @@ AddUSBHardware DEVICE=DEVS:USBHardware/dwc2usb.device UNIT=0
 AddUSBClasses
 ```
 
-The root hub shows up in Poseidon as **DWC2 Hub**.
+Under Neptune the commands are `USBAddHardware` and `USBAddClasses`.
+
+The root hub shows up as **DWC2 Hub**.
 
 Upgrading from an earlier version: replace the file and reboot.
 
@@ -107,11 +121,33 @@ Dwc2Diag DEVS:USBHardware/dwc2usb.device PROBE
 ```
 
 
+## Using it from a Kickstart ROM
+
+For people who build their own Kickstart ROM: the same `dwc2usb.device`
+file can be added to the ROM as a module. It has no writable data, starts
+before Poseidon at boot (only setting itself up; the USB controller is started
+when the stack first opens it), and cannot be unloaded from the ROM. Nothing
+else changes: same name, same version, same behaviour.
+
+The stack still has to be told about it, as with a driver on disk (Trident,
+NeptuneUSB, or `AddUSBHardware DEVICE=dwc2usb.device UNIT=0`). Poseidon 6.x
+and Neptune find a driver that is already in memory by its name, so no file
+in `DEVS:USBHardware` is needed.
+
+To try it without building a ROM, `LoadModule dwc2usb.device NOREBOOT` and a
+reboot with Ctrl-Amiga-Amiga start it the way a ROM would. Switching the
+Amiga off and on removes it again.
+
+
 ## Known issues
 
 The full list, with explanations, is in [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
 In short:
 
+- **Keyboard and USB input dead after Ctrl-Amiga-Amiga?** An old
+  input.device put in `S:Startup-Sequence` by older Poseidon installers
+  causes it on OS 3.2 - KNOWN-ISSUES.md explains the one-line fix. Not caused
+  by this driver.
 - **Some hubs cannot pass 48kHz audio cleanly.** If you hear constant clicks
   at 48kHz behind a hub, use 44.1kHz. Recording (a sound card's microphone)
   is not supported behind a high-speed hub.
@@ -128,16 +164,15 @@ In short:
   into the Pi.
 - **The mouse can be slightly less smooth behind a hub during heavy file
   copying** to a USB drive on the same hub, or while audio plays, and **busy
-  devices behind a hub slow a USB drive on the same hub** (much less since
-  0.6).
+  devices behind a hub slow a USB drive on the same hub**.
 - **Hubs with the Genesys 05E3:0610 chip ("USB2.1 Hub", often inside USB 3.0
   hubs) corrupt data from mice, keyboards and sound cards:** ghost mouse
   clicks, a jumpy pointer, rough scratchy audio. USB sticks are fine on them.
   A plain USB 2.0 hub, or the Pi's own port, is the safe choice for a sound
   card, mouse or keyboard.
 - **USB sticks are much slower under Poseidon 6.x than under 4.5** (half the
-  speed or worse). That is in Poseidon's `massstorage.class`, not this driver,
-  and has been reported to Poseidon with a fix.
+  speed or worse). That is in Poseidon's `massstorage.class`, not this driver;
+  Neptune 6.3 has the fix.
 - **A device that misbehaves on its first connection** (not found, refused,
   or running slowly) usually just needs unplugging and plugging in again.
 - **Duplicate drive numbers after eject or media change** (`UCD0`, `UCD1`...)
@@ -153,8 +188,9 @@ In short:
 
 Straight after the problem happens, **double-click `Dwc2Report`**, once. It
 collects the driver build, the driver's log, the last mouse/keyboard reports,
-Poseidon's device list and Poseidon's message log into one file, and shows a
+the USB stack's device list and its message log into one file, and shows a
 window telling you its name, for example `RAM:dwc2report-11-Oct-26_10.42.13.txt`.
+It works with Poseidon and Neptune.
 
 Then open an issue on this repository, attach that file, and say:
 
@@ -162,12 +198,12 @@ Then open an issue on this repository, attach that file, and say:
    hub has its own power supply.
 2. What you did, what you expected and what happened instead.
 
-(The report already contains your Pi model, Emu68, Kickstart and Poseidon
+(The report already contains your Pi model, Emu68, Kickstart and USB stack
 versions.)
 
 Good to know:
 
-- **Run it once, right after the problem.** Reading Poseidon's message log
+- **Run it once, right after the problem.** Reading the stack's message log
   empties it, so a second run has nothing to show there.
 - For audio problems, **quit the player completely first**. Some players keep
   the audio open while stopped, and the audio figures are only written when it
@@ -175,18 +211,33 @@ Good to know:
 - From a shell, `Execute Dwc2Report` does the same. It uses the Dwc2Diag in
   the archive's `C` folder or next to itself first, then the one in `C:`.
 
-If you prefer to do it by hand, these Dwc2Diag modes only read and are safe
-while Poseidon is running:
+If you prefer to do it by hand, these Dwc2Diag modes are safe while the USB
+stack is running:
 
 ```
 Dwc2Diag DEVS:USBHardware/dwc2usb.device PROBE
 Dwc2Diag DEVS:USBHardware/dwc2usb.device LOG >RAM:dwc2log.txt
 Dwc2Diag DEVS:USBHardware/dwc2usb.device TRACE >RAM:dwc2trace.txt
 Dwc2Diag DEVS:USBHardware/dwc2usb.device SYSTEM
+Dwc2Diag DEVS:USBHardware/dwc2usb.device CLEAR
 ```
 
-**Only use `PROBE`, `LOG`, `TRACE` and `SYSTEM`.** Dwc2Diag's other modes are
-development tests, and some of them reset the USB port or disturb Poseidon.
+`CLEAR` starts the driver's statistics again, so a test can be measured on
+its own: run it, do the test, then `LOG`.
+
+**Only use `PROBE`, `LOG`, `TRACE`, `SYSTEM` and `CLEAR`.** Dwc2Diag's other
+modes are development tests, and some of them reset the USB port or disturb
+the USB stack.
+
+
+## Thanks
+
+- **flype**, for the design that lets one driver file work from a Kickstart
+  ROM. His [smsc95xx.class](https://github.com/flype44/smsc95xx.class) brings
+  the Pi 3B's onboard Ethernet to Poseidon through this driver, and his
+  [arm-intc.library](https://github.com/flype44/arm-intc.library) brings
+  shared interrupt handling to the Pi 3 family.
+- Everyone who has tested the driver and sent reports.
 
 
 ## Author
@@ -195,8 +246,8 @@ Copyright (c) 2026 Leigh "Lemaru" Russ.
 
 Developed with the assistance of Claude AI (Anthropic).
 
-Free to download and use. A licence will be added when the source code is
-published.
+Free to download and use. The source code is licensed under the Mozilla
+Public License 2.0 and will be published later.
 
 If you find it useful and want to support its development:
 
