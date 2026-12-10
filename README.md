@@ -6,33 +6,29 @@ board (Pi Zero 2 W, Pi 3A+, Pi 3B). It drives the Pi's own USB controller, the
 Synopsys DWC2, so the USB stack can use keyboards, mice, hubs, mass storage,
 USB audio and more through it.
 
-**Version 0.13, build 1424. This is a test release.** It works well on the
+**Version 0.14, build 1724. This is a test release.** It works well on the
 machines it has been tested on, but it has not seen many setups yet. Reports
 are welcome: see [Reporting a problem](#reporting-a-problem).
 
 Pi 4 / CM4 users do not need this: use the Emu68 xHCI driver instead.
 
 
-## What's new in 0.13
+## What's new in 0.14
 
-- **Much less CPU used while audio plays through a hub.** Behind a
-  high-speed hub the driver is now woken about once per USB frame, by the
-  Pi's system timer, instead of 8000 times a second. In testing this left
-  about a quarter more CPU free for other programs while audio played, with
-  the audio itself unchanged. The idea and the original code for this came
-  from Claude Schwarz, creator of the PiStorm.
-- **48kHz audio behind a hub:** the two halves of each audio packet are now
-  queued together, so they reach the hub back to back whatever else the
-  machine is doing.
-- **Faster USB sticks:** large reads are up to 15% faster (the driver now
-  moves up to 256K in one go instead of 64K).
-- **More tolerant of brief transmission errors**, following the USB
-  controller's own programming guide: an error that comes with an answer from
-  the device no longer counts towards giving up, a packet the device repeats
-  is no longer treated as a failure, and an incomplete packet from a
-  microphone or webcam is no longer passed on as data.
-- **Recovers by itself** when the USB controller shuts the port down after a
-  fault on the bus.
+- **Bug fix: devices plugged straight into the Pi that ask to be checked
+  every 1 or 2 milliseconds** (1000Hz gaming mice, the button part of some
+  sound cards) were checked noticeably less often than they asked for - in
+  testing, only about two thirds of the time. They now get close to the rate
+  they ask for.
+- **Bug fix: since 0.13, unplugging a device from the Pi's own port made the
+  driver reset the whole USB controller** as if the port had failed. It was
+  harmless, but it made reconnecting slower than it needs to be. An ordinary
+  unplug is no longer treated as a fault; the automatic recovery from a real
+  port fault still works as before.
+- **Less CPU used while waiting for devices to answer:** a device checked
+  every millisecond now costs about half as much CPU as in 0.13.
+
+Audio and USB sticks measured the same as 0.13.
 
 The changes in earlier versions are listed in [CHANGES.md](CHANGES.md).
 

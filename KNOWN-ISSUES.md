@@ -45,8 +45,8 @@ Most USB sound cards also have a small "HID" part for their volume and mute
 buttons, and Poseidon's hid.class checks those buttons for presses. Some cards
 ask to be checked every 1 or 2 milliseconds. On this hardware every check
 costs CPU time even when no button is pressed, so with such a card plugged
-straight into the Pi's port the driver can use around 15-20% of the machine
-while the card sits idle. Behind a hub the buttons are checked less often
+straight into the Pi's port the driver can use around 10-15% of the machine
+while the card sits idle (less than in versions before 0.14). Behind a hub the buttons are checked less often
 (see "Devices behind a hub are checked at most every 8ms"), so the cost there
 is much smaller.
 

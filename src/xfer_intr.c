@@ -624,6 +624,7 @@ static void attempt_start(struct DWC2Unit *unit, struct Dwc2IntSlot *s, int ch,
     s->pkts    = pkts;
     s->started = now;
     s->ch      = (UBYTE)ch;
+    s->irq     = unit->du_IrqOn ? 1 : 0;    /* as dwc2_chan_start routes CHHLTD */
     unit->du_IntChan[ch] = s;
 
     maplen = xfer ? xfer : 4;
@@ -654,16 +655,26 @@ static void attempt_end(struct DWC2Unit *unit, struct Dwc2IntSlot *s,
     s->ch = NO_CHAN;
 }
 
-/* Try again one interval from now, unless the caller's NAK timeout says
- * otherwise. */
-static void retry_later(struct DWC2Unit *unit, struct Dwc2IntSlot *s, ULONG now,
-                        ULONG hcint)
+/* Try again one interval after `base`, unless the caller's NAK timeout says
+ * otherwise. A due time already in the past means "now": a late poll is
+ * caught up once, never in a burst. */
+static void retry_from(struct DWC2Unit *unit, struct Dwc2IntSlot *s, ULONG now,
+                       ULONG base, ULONG hcint)
 {
     if (s->has_deadline && (LONG)(now - s->deadline) >= 0) {
         intr_done(unit, s, UHIOERR_NAKTIMEOUT, hcint);
         return;
     }
-    s->due = next_due(unit, s->io, now);
+    s->due = next_due(unit, s->io, base);
+    if ((LONG)(s->due - now) < 0)
+        s->due = now;
+}
+
+/* A split attempt runs to completion where it starts, so `now` is its start. */
+static void retry_later(struct DWC2Unit *unit, struct Dwc2IntSlot *s, ULONG now,
+                        ULONG hcint)
+{
+    retry_from(unit, s, now, now, hcint);
 }
 
 /* A channel has halted: decide what that attempt means. */
@@ -674,6 +685,12 @@ static void attempt_result(struct DWC2Unit *unit, struct Dwc2IntSlot *s,
     BOOL  dir_in = (io->iouh_Dir == UHDIR_IN);
     UBYTE *buf = chan_buf(unit, s->ch);
     ULONG hcint = res->hcint, got;
+
+    /* A retry is timed from when this attempt STARTED, not from when its
+     * halt was collected: the interval is the time between polls, and
+     * counting it from the collection would add the collection delay and
+     * the timer's lateness to every one of them - a 1ms endpoint would be
+     * polled every 1.3ms or so. */
 
     attempt_end(unit, s, res);
 
@@ -706,7 +723,7 @@ static void attempt_result(struct DWC2Unit *unit, struct Dwc2IntSlot *s,
             intr_done(unit, s, UHIOERR_TIMEOUT, hcint);
             return;
         }
-        retry_later(unit, s, now, hcint);
+        retry_from(unit, s, now, s->started, hcint);
         return;
     }
 
@@ -719,7 +736,7 @@ static void attempt_result(struct DWC2Unit *unit, struct Dwc2IntSlot *s,
             intr_done(unit, s, UHIOERR_HOSTERROR, hcint);
             return;
         }
-        retry_later(unit, s, now, hcint);
+        retry_from(unit, s, now, s->started, hcint);
         return;
     }
     if ((hcint & HCINT_DATATGLERR) && ++unit->du_IntTglNak <= 8)
@@ -742,7 +759,7 @@ static void attempt_result(struct DWC2Unit *unit, struct Dwc2IntSlot *s,
         DBGF("int addr=%ld ep=%ld: halted with no status (hcint %08lx, %ld so far)\n",
              (LONG)io->iouh_DevAddr, (LONG)io->iouh_Endpoint, hcint,
              unit->du_IntBareHalt);
-    retry_later(unit, s, now, hcint);
+    retry_from(unit, s, now, s->started, hcint);
 }
 
 /*
@@ -835,19 +852,10 @@ void dwc2_intr_service(struct DWC2Unit *unit)
      * The starting point is taken ONCE. du_IntNext moves on every request
      * started below, and indexing from it inside the loop would skip the
      * slot after each one - behind a hub every tick would run as two batches
-     * ~2ms apart, the skipped polls 2-4ms late. (RRSKIP=1 builds that
-     * behaviour, for comparison.) */
-#ifdef DWC2_RR_SKIP
-    rr = 0;
-#else
+     * ~2ms apart, the skipped polls 2-4ms late. */
     rr = unit->du_IntNext;
-#endif
     for (i = 0; i < DWC2_INT_SLOTS; i++) {
-#ifdef DWC2_RR_SKIP
-        ULONG idx = (unit->du_IntNext + i + rr) % DWC2_INT_SLOTS;
-#else
         ULONG idx = (rr + i) % DWC2_INT_SLOTS;
-#endif
         struct Dwc2IntSlot *s = &unit->du_IntSlot[idx];
 
         if (!s->io || s->ch != NO_CHAN || (LONG)(now - s->due) < 0)
@@ -943,9 +951,10 @@ void dwc2_intr_service(struct DWC2Unit *unit)
 }
 
 /*
- * How long the task may sleep before the scheduler needs it: 1ms while an
- * attempt is in flight (it will have halted by then), otherwise until the
- * earliest due request. -1 when nothing is pending at all.
+ * How long the task may sleep before the scheduler needs it: until the
+ * earliest due request, or an in-flight attempt's watchdog (its halt wakes us
+ * through the interrupt); 1ms for an attempt whose halt raises no interrupt.
+ * -1 when nothing is pending at all.
  */
 LONG dwc2_intr_next_wake(struct DWC2Unit *unit)
 {
@@ -953,16 +962,38 @@ LONG dwc2_intr_next_wake(struct DWC2Unit *unit)
     LONG best = -1;
     int ch;
 
-    for (ch = DWC2_INT_FIRST_CH; ch < DWC2_INT_LAST_CH; ch++)
-        if (unit->du_IntChan[ch])
-            return 1;
-
     now = dwc2_now_ms(unit);
+
+    /*
+     * An attempt in flight. In interrupt mode its halt raises an interrupt
+     * that wakes the task, so no timer is needed for it - only the watchdog
+     * that stops an attempt which never halts. A 1ms wake here would cost a
+     * whole extra service pass per poll: the halt has usually been collected
+     * by then, and the timer would wake the task for nothing (about three
+     * passes per poll of an idle endpoint instead of two). Without interrupt
+     * mode, or for an attempt started before it was on, the timer is the only
+     * way to notice the halt, so look again in 1ms.
+     */
+    for (ch = DWC2_INT_FIRST_CH; ch < DWC2_INT_LAST_CH; ch++) {
+        struct Dwc2IntSlot *s = unit->du_IntChan[ch];
+        LONG d;
+
+        if (!s)
+            continue;
+        if (!unit->du_IrqOn || !s->irq)
+            return 1;
+        d = (LONG)(s->started + ATTEMPT_MAX_MS + 1 - now);
+        if (d < 1)
+            d = 1;
+        if (best < 0 || d < best)
+            best = d;
+    }
+
     for (i = 0; i < DWC2_INT_SLOTS; i++) {
         struct Dwc2IntSlot *s = &unit->du_IntSlot[i];
         LONG d;
 
-        if (!s->io)
+        if (!s->io || s->ch != NO_CHAN)     /* in flight: handled above */
             continue;
         d = (LONG)(s->due - now);
         if (d < 1)
@@ -973,11 +1004,9 @@ LONG dwc2_intr_next_wake(struct DWC2Unit *unit)
     return best;
 }
 
-#ifndef DWC2_NO_FRAME_WAKE
 /*
  * Time the sleep before a split batch from the USB frame counter, so the batch
  * starts just before the start-split slots (microframes 0-3) by design.
- * (`make device NOFRAMEWAKE=1` turns it off, for A/B only.)
  *
  * Why it matters (measured): timer wakes are LOCKED to the USB
  * frame. The task computes its sleep right after a batch, which ends at a
@@ -1050,7 +1079,6 @@ LONG dwc2_intr_wake_us(struct DWC2Unit *unit)
     unit->du_FrameWakes++;
     return (LONG)us;
 }
-#endif
 
 /*
  * Retire requests AbortIO has marked (all of them when `all`, for CMD_FLUSH

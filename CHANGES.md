@@ -4,6 +4,24 @@ What changed in each release, newest first. The README describes the current
 version; known problems are in [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
 
 
+## 0.14
+
+- **Bug fix: devices plugged straight into the Pi that ask to be checked
+  every 1 or 2 milliseconds** (1000Hz gaming mice, the button part of some
+  sound cards) were checked noticeably less often than they asked for - in
+  testing, only about two thirds of the time. They now get close to the rate
+  they ask for.
+- **Bug fix: since 0.13, unplugging a device from the Pi's own port made the
+  driver reset the whole USB controller** as if the port had failed. It was
+  harmless, but it made reconnecting slower than it needs to be. An ordinary
+  unplug is no longer treated as a fault; the automatic recovery from a real
+  port fault still works as before.
+- **Less CPU used while waiting for devices to answer:** a device checked
+  every millisecond now costs about half as much CPU as in 0.13.
+
+Audio and USB sticks measured the same as 0.13.
+
+
 ## 0.13
 
 - **Much less CPU used while audio plays through a hub.** Behind a

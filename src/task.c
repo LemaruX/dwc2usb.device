@@ -630,9 +630,7 @@ static void unit_task_entry(void)
     for (;;) {
         struct IOUsbHWReq *io;
         LONG wake = -1, w;
-#ifndef DWC2_NO_FRAME_WAKE
         LONG wake_us;
-#endif
         ULONG sigs, pass_start, t0, t1, t2;
 
         clock_check(unit);
@@ -667,7 +665,6 @@ static void unit_task_entry(void)
                 wake = c;
         }
 
-#ifndef DWC2_NO_FRAME_WAKE
         /* The interrupt scheduler's wake is the earliest: time it from the
          * USB frame instead of whole milliseconds (see dwc2_intr_wake_us). */
         wake_us = -1;
@@ -678,7 +675,6 @@ static void unit_task_entry(void)
         } else if (w >= 0) {
             unit->du_FwWhy[4]++;        /* another engine wakes us first */
         }
-#endif
 
         /*
          * SAFETY NET. A wake of 0 means "there is work to start right now",
@@ -747,18 +743,21 @@ static void unit_task_entry(void)
             if (poll_armed && (LONG)(poll_target - target) > 0) {
                 AbortIO((struct IORequest *)poll);
                 WaitIO((struct IORequest *)poll);
+                /* The aborted request was replied, which set the port's
+                 * signal; WaitIO takes the message but leaves the signal, and
+                 * the Wait() below would return at once for nothing. This
+                 * port holds only this one request, so clearing it is safe. */
+                SetSignal(0, pollmask);
                 poll_armed = FALSE;
             }
             if (!poll_armed) {
                 poll->tr_node.io_Command = TR_ADDREQUEST;
                 poll->tr_time.tv_secs    = (ULONG)wake / 1000;
                 poll->tr_time.tv_micro   = ((ULONG)wake % 1000) * 1000;
-#ifndef DWC2_NO_FRAME_WAKE
                 if (wake_us >= 0) {
                     poll->tr_time.tv_secs  = (ULONG)wake_us / 1000000;
                     poll->tr_time.tv_micro = (ULONG)wake_us % 1000000;
                 }
-#endif
                 SendIO((struct IORequest *)poll);
                 poll_armed  = TRUE;
                 poll_target = target;

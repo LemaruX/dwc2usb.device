@@ -26,7 +26,7 @@ SRC    := src
 TOOLS  := tools
 
 VERSION  := 0
-REVISION := 13
+REVISION := 14
 DATE     := $(shell date +%d.%m.%Y)
 # Build time goes into the id string, so two builds from one day can be told
 # apart (a new binary only loads once the old one has been unloaded).
@@ -90,16 +90,6 @@ endif
 # LOGTIME=1: TEST ONLY - millisecond timestamps on driver log lines (Pi only).
 ifdef LOGTIME
 DEV_CFLAGS += -DDWC2_LOG_TIME
-endif
-# NOFRAMEWAKE=1: TEST ONLY - sleep in whole milliseconds before a split batch
-# instead of aiming the wake at a microframe, for A/B.
-ifdef NOFRAMEWAKE
-DEV_CFLAGS += -DDWC2_NO_FRAME_WAKE
-endif
-# RRSKIP=1: TEST ONLY - advance the interrupt scheduler's round-robin start
-# after every request started (skipping the next slot), for A/B.
-ifdef RRSKIP
-DEV_CFLAGS += -DDWC2_RR_SKIP
 endif
 # CSONE=1: TEST ONLY - one split complete-split in flight at a time.
 ifdef CSONE

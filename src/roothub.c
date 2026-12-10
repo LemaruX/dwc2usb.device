@@ -261,11 +261,13 @@ static void rh_update_port(struct DWC2Unit *unit)
      * because a device was still on record for the port. The level of CONN
      * is watched as well, in case the interrupt bit was already consumed.
      */
+    BOOL disc = FALSE;
     {
         ULONG gint = dwc2_rd(unit->du_Regs, GINTSTS);
         BOOL  conn = (hprt & HPRT_CONN) ? TRUE : FALSE;
 
         if ((gint & GINTSTS_DISCONNINT) || (unit->du_LastConn && !conn)) {
+            disc = TRUE;
             if (gint & GINTSTS_DISCONNINT)
                 dwc2_wr(unit->du_Regs, GINTSTS, GINTSTS_DISCONNINT); /* W1C */
             unit->du_PortChange |= UPCF_PORT_CONNECTION;
@@ -313,8 +315,11 @@ static void rh_update_port(struct DWC2Unit *unit)
             /* Port babble: "the core does not send any more tokens after
              * it has detected a port babble condition" - the application
              * must check it was not overcurrent, then soft-reset the core
-             * (Synopsys programming model). Done at the next port reset. */
-            if (!(hprt & HPRT_OVRCUR))
+             * (Synopsys programming model). Done at the next port reset.
+             * An UNPLUG also drops the enable unasked, and is not a fault:
+             * only a port still connected, with no disconnect seen, counts -
+             * or every replug on the root port would reset the core. */
+            if (!(hprt & HPRT_OVRCUR) && (hprt & HPRT_CONN) && !disc)
                 unit->du_CoreDisabled = TRUE;
             if (hprt & HPRT_CONN) {
                 unit->du_PortChange |= UPCF_PORT_CONNECTION;

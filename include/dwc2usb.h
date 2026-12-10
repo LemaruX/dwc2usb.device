@@ -77,6 +77,7 @@ struct Dwc2IntSlot {
     ULONG               xfer, pkts; /* current attempt's HCTSIZ numbers   */
     UBYTE               ch;         /* channel in use, 0xFF = none        */
     UBYTE               errs;       /* consecutive transaction errors     */
+    UBYTE               irq;        /* this attempt's halt raises an interrupt */
     BOOL                has_deadline;
 };
 
@@ -820,7 +821,7 @@ struct DWC2Unit
     ULONG                   du_SpxSlotUf, du_SpxXactUf, du_SpxPolls;
     ULONG                   du_SpxPerPass[5];
     ULONG                   du_SpxEntryUf[8];   /* batch start, uf in frame */
-    ULONG                   du_FrameWakes;      /* FRAMEWAKE sleeps used */
+    ULONG                   du_FrameWakes;      /* frame-aimed sleeps used */
     /* ...and why it fell back: iso, channel busy, nothing split due later,
      * a non-split endpoint first, another engine's wake first. */
     ULONG                   du_FwWhy[5];
@@ -1103,9 +1104,7 @@ void dwc2_intr_init(struct DWC2Unit *unit);
 void dwc2_intr_submit(struct DWC2Unit *unit, struct IOUsbHWReq *io);
 void dwc2_intr_service(struct DWC2Unit *unit);
 LONG dwc2_intr_next_wake(struct DWC2Unit *unit);
-#ifndef DWC2_NO_FRAME_WAKE
 LONG dwc2_intr_wake_us(struct DWC2Unit *unit);
-#endif
 void dwc2_intr_abort(struct DWC2Unit *unit, BOOL all);
 
 /* src/dma.c - VideoCore bus address for the DWC2's DMA engine, from the
