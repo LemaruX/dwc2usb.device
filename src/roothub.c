@@ -310,6 +310,12 @@ static void rh_update_port(struct DWC2Unit *unit)
              * with a new unit number - eject a CD drive and UCD0 plus UCD1
              * appear.
              */
+            /* Port babble: "the core does not send any more tokens after
+             * it has detected a port babble condition" - the application
+             * must check it was not overcurrent, then soft-reset the core
+             * (Synopsys programming model). Done at the next port reset. */
+            if (!(hprt & HPRT_OVRCUR))
+                unit->du_CoreDisabled = TRUE;
             if (hprt & HPRT_CONN) {
                 unit->du_PortChange |= UPCF_PORT_CONNECTION;
                 unit->du_PendingDisc = TRUE;
@@ -563,7 +569,11 @@ static BYTE rh_port_reset(struct DWC2Unit *unit)
         if (((dwc2_rd(regs, GNPTXSTS) >> 16) & 0xFF) != unit->du_NpQIdle ||
             ((dwc2_rd(regs, HPTXSTS) >> 16) & 0xFF) != unit->du_PQIdle)
             stuck = TRUE;
-        if (stuck) {
+        if (unit->du_CoreDisabled) {
+            unit->du_CoreDisabled = FALSE;
+            DBGF("rh: the core disabled the port itself - resetting the core\n");
+            dwc2_core_reinit(unit);
+        } else if (stuck) {
             DBGF("rh: controller left busy by the last device (GNPTXSTS %08lx"
                  " HPTXSTS %08lx) - resetting the core\n",
                  dwc2_rd(regs, GNPTXSTS), dwc2_rd(regs, HPTXSTS));

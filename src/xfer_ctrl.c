@@ -336,6 +336,7 @@ static void stage_result(struct DWC2Unit *unit, struct Dwc2ChanResult *res,
 {
     struct Dwc2CtrlXfer *c = &unit->du_Ctrl;
     ULONG hcint = res->hcint;
+    BOOL  stage_rx;
     static const char *const name[] = { "setup", "data", "status" };
 
     /* Stage detail only when a stage did not simply complete; the normal
@@ -378,7 +379,15 @@ static void stage_result(struct DWC2Unit *unit, struct Dwc2ChanResult *res,
         ctrl_complete(unit, UHIOERR_HOSTERROR, hcint);
         return;
     }
-    if (hcint & HCINT_DATATGLERR) { ctrl_complete(unit, UHIOERR_HOSTERROR, hcint); return; }
+    /* A toggle error on a stage that receives is a repeated packet the core
+     * has dropped, not a failure (Synopsys programming model, bulk/control
+     * IN in DMA mode); it only restarts the error count, below. */
+    stage_rx = (c->stage == CS_DATA && c->dir_in) ||
+               (c->stage == CS_STATUS && (c->wlen == 0 || !c->dir_in));
+    if ((hcint & HCINT_DATATGLERR) && !stage_rx) {
+        ctrl_complete(unit, UHIOERR_HOSTERROR, hcint);
+        return;
+    }
     if (timedout) {
         ctrl_complete(unit, (hcint & HCINT_NAK) ? UHIOERR_NAKTIMEOUT
                                                 : UHIOERR_HOSTERROR, hcint);
@@ -395,6 +404,16 @@ static void stage_result(struct DWC2Unit *unit, struct Dwc2ChanResult *res,
          * 8.5.3), so the whole transfer restarts, XACT_RETRIES times at most.
          * SETUP and STATUS are single packets and retry in place.
          */
+        /* ACK or NAK beside the error: the device answered during this
+         * stage, so the errors are not consecutive and the per-packet count
+         * restarts at one (Synopsys programming model, as for bulk). The
+         * whole-transfer restart count below is NOT reset: it is what bounds
+         * a device that answers and then fails every time. */
+        if (hcint & (HCINT_ACK | HCINT_NAK |
+                     (stage_rx ? HCINT_DATATGLERR : 0))) {
+            c->xacterr = 0;
+            dwc2_xact_restart(unit, "ctrl", hcint);
+        }
         if (c->stage == CS_DATA) {
             if (++c->attempt >= XACT_RETRIES) {
                 ctrl_complete(unit, UHIOERR_TIMEOUT, hcint);
@@ -555,6 +574,14 @@ void dwc2_ctrl_init(struct DWC2Unit *unit)
     unit->du_Ctrl.running = FALSE;
     unit->du_CtrlHold = 0;
     unit->du_CtrlHoldOn = FALSE;
+}
+
+/* A transaction error with ACK or NAK beside it: count it, log the first few. */
+void dwc2_xact_restart(struct DWC2Unit *unit, const char *what, ULONG hcint)
+{
+    if (++unit->du_XactRestart <= 8)
+        DBGF("%s: transaction error after an answer (hcint %08lx) - error count restarted (%ld so far)\n",
+             (ULONG)what, hcint, unit->du_XactRestart);
 }
 
 void dwc2_control_xfer(struct DWC2Unit *unit, struct IOUsbHWReq *io)

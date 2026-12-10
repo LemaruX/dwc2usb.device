@@ -699,22 +699,49 @@ static void attempt_result(struct DWC2Unit *unit, struct Dwc2IntSlot *s,
     if (hcint & HCINT_BBLERR) { intr_done(unit, s, UHIOERR_BABBLE, hcint);    return; }
     if (hcint & HCINT_AHBERR) { intr_done(unit, s, UHIOERR_HOSTERROR, hcint); return; }
 
-    if (hcint & (HCINT_XACTERR | HCINT_DATATGLERR)) {
-        /* CRC/bit-stuff/no handshake, or a resent packet. A few in a row
-         * means the device really is not answering. */
+    if (hcint & HCINT_XACTERR) {
+        /* CRC/bit-stuff/no handshake. A few in a row means the device
+         * really is not answering. */
         if (++s->errs >= XACT_RETRIES) {
-            intr_done(unit, s, (hcint & HCINT_XACTERR) ? UHIOERR_TIMEOUT
-                                                       : UHIOERR_HOSTERROR,
-                      hcint);
+            intr_done(unit, s, UHIOERR_TIMEOUT, hcint);
             return;
         }
         retry_later(unit, s, now, hcint);
         return;
     }
 
+    /* A toggle error on an IN is the device sending again a report whose
+     * ACK it missed: we already have it. Like a NAK it is not an error -
+     * the count is reset and the endpoint polled again next interval
+     * (Synopsys programming model, interrupt IN in DMA mode). */
+    if ((hcint & HCINT_DATATGLERR) && !dir_in) {
+        if (++s->errs >= XACT_RETRIES) {
+            intr_done(unit, s, UHIOERR_HOSTERROR, hcint);
+            return;
+        }
+        retry_later(unit, s, now, hcint);
+        return;
+    }
+    if ((hcint & HCINT_DATATGLERR) && ++unit->du_IntTglNak <= 8)
+        DBGF("int addr=%ld ep=%ld: toggle error taken as NAK (%ld so far)\n",
+             (LONG)io->iouh_DevAddr, (LONG)io->iouh_Endpoint,
+             unit->du_IntTglNak);
+
     /* NAK - the normal "nothing to report" - or a missed frame: neither is
-     * an error, just try again next interval. */
-    s->errs = 0;
+     * an error, just try again next interval. Only a NAK or a toggle error
+     * restarts the error count; a frame overrun leaves it as it was
+     * (Synopsys programming model, interrupt transfers in DMA mode). */
+    if (!(hcint & HCINT_FRMOVRUN) ||
+        (hcint & (HCINT_NAK | HCINT_DATATGLERR)))
+        s->errs = 0;
+    /* A halt with none of those reasons is retried the same way (a port that
+     * has gone is caught by the port guard before anything is started), but
+     * it is counted, so a channel halting for no reason is not hidden. */
+    if (!(hcint & (HCINT_NAK | HCINT_FRMOVRUN | HCINT_DATATGLERR)) &&
+        ++unit->du_IntBareHalt <= 8)
+        DBGF("int addr=%ld ep=%ld: halted with no status (hcint %08lx, %ld so far)\n",
+             (LONG)io->iouh_DevAddr, (LONG)io->iouh_Endpoint, hcint,
+             unit->du_IntBareHalt);
     retry_later(unit, s, now, hcint);
 }
 

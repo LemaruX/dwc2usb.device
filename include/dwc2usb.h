@@ -470,11 +470,15 @@ struct Dwc2IsoStream {
      * microframe split_uf, and END is due in the next one. */
     UBYTE               split_part;
     UBYTE               split_held;     /* BEGIN slipped two uframes      */
+    /* The END armed AHEAD on the other iso channel, together with its BEGIN
+     * (0xFF = none); see stream_dispatch. */
+    UBYTE               split_end_ch;
     ULONG               split_slips;    /* ...how often (END still sent)  */
     ULONG               split_tgt_uf[8]; /* start-splits aimed at each uframe (measurement) */
     /* Did a split packet go out in the microframe it was armed for? Checked
      * at the next SOF: a channel that has not halted by then slipped. */
     UBYTE               chk;            /* 0 none, 1 ALL, 2 END           */
+    UBYTE               chk_ch;         /* channel the checked packet is on */
     UWORD               chk_uf;
     ULONG               slips_all, slips_end;
     UWORD               split_uf;
@@ -667,6 +671,8 @@ struct DWC2Unit
     BOOL                    du_ReportedConn;/* CONNECTION as last read by the stack */
     BOOL                    du_LastConn;    /* CONN at the previous port sample */
     BOOL                    du_PendingDisc; /* a disconnect the stack must see */
+    BOOL                    du_CoreDisabled; /* core disabled the port itself: reset the core */
+    ULONG                   du_IntBareHalt;  /* interrupt halts with no status bit */
     /*
      * The STACK asked for the port to be disabled (ClearPortFeature
      * PORT_ENABLE), so the enable-change that follows is expected and must
@@ -736,6 +742,11 @@ struct DWC2Unit
                                                slot: batched split polls */
     ULONG                   du_IntLogged;
     ULONG                   du_IntStuckLogged;
+    /* Transaction errors that came with ACK or NAK beside them (the error
+     * count restarted), and toggle errors on a non-split interrupt IN taken
+     * as a NAK. Counted, and the first few logged. */
+    ULONG                   du_XactRestart;
+    ULONG                   du_IntTglNak;
 
     /*
      * Periodic timing statistics - how smoothly periodic endpoints are
@@ -843,6 +854,30 @@ struct DWC2Unit
      * Armed only while a stream runs, because SOF fires every microframe -
      * see dwc2_irq_sof. */
     BOOL                    du_SofArmed;
+    /* What GINTMSK holds, kept beside it so the server need not read it
+     * back over the bus on every entry. Every GINTMSK write in irq.c
+     * updates both, under Disable() outside the server. */
+    volatile ULONG          du_GintMsk;
+    /*
+     * THE SYSTEM-TIMER PACER (src/irq.c). Behind a high-speed hub SOF fires
+     * every microframe - 8000 interrupts a second - but a split stream only
+     * acts in microframe 6 (and once more for a 48kHz END that could not
+     * be armed ahead). While every running stream is a split stream, the
+     * Pi's system timer compare 3 is aimed at those microframes instead and
+     * SOF stays masked.
+     *
+     * WATCHDOG: SOF is masked while the pacer runs, so a compare that stops
+     * firing (another program reprogramming C3) would silence the stream.
+     * The task checks that du_PacerTicks moves; if it has not for
+     * PACER_DEAD_MS, the pacer is retired for the life of the unit
+     * (du_PacerDead) and SOF takes over.
+     */
+    struct Interrupt        du_PacerServer;
+    volatile BOOL           du_PacerOn;
+    volatile ULONG          du_PacerTicks;  /* pacer entries that were ours */
+    ULONG                   du_PacerSeen;   /* du_PacerTicks at last check   */
+    ULONG                   du_PacerSeenMs; /* when it last moved            */
+    BOOL                    du_PacerDead;   /* stopped firing: SOF from now  */
     volatile ULONG          du_SofCount;
     /*
      * The server has masked the non-SOF sources in GINTMSK and is waiting for
@@ -889,12 +924,15 @@ struct DWC2Unit
  * 512-byte high-speed packets. Larger transfers are carried through it in
  * pieces.
  *
- * 64K measured fastest of 16K, 32K and 64K for reads. Throughput varies a lot
- * between identical runs (the storage device's own flash behaviour), so any
- * change here needs several runs to mean anything.
+ * 256K measured fastest of 16K to 512K for reads: +13% at 256K and +8% at 1M
+ * block size over 64K, with writes unchanged. The core allows it - a 19-bit
+ * transfer size and a 10-bit packet count; 64K was only ever a software
+ * limit. Above 256K nothing more was gained. Throughput varies a lot between
+ * identical runs (the storage device's own flash behaviour), so any change
+ * here needs several runs to mean anything.
  */
 #ifndef DWC2_BULK_SIZE                  /* TEST: make device BULKSIZE=n */
-#define DWC2_BULK_SIZE      65536
+#define DWC2_BULK_SIZE      262144
 #endif
 
 /* src/task.c - millisecond sleep on the unit task's own timer. Only ever
@@ -1029,6 +1067,7 @@ BOOL dwc2_port_usable(struct DWC2Unit *unit);
  * advances the one on channel 0 a stage at a time. */
 void dwc2_ctrl_init(struct DWC2Unit *unit);
 void dwc2_control_xfer(struct DWC2Unit *unit, struct IOUsbHWReq *io);
+void dwc2_xact_restart(struct DWC2Unit *unit, const char *what, ULONG hcint);
 void dwc2_ctrl_service(struct DWC2Unit *unit);
 LONG dwc2_ctrl_next_wake(struct DWC2Unit *unit);
 void dwc2_ctrl_abort(struct DWC2Unit *unit, BOOL all);
@@ -1054,6 +1093,9 @@ void dwc2_iso_stop_all(struct DWC2Unit *unit);
 void dwc2_iso_service(struct DWC2Unit *unit);
 /* Called from the INTERRUPT SERVER at start of frame - see xfer_iso.c. */
 void dwc2_iso_dispatch(struct DWC2Unit *unit);
+BOOL dwc2_iso_sof_skip(struct DWC2Unit *unit, UWORD fr);
+BOOL dwc2_iso_pacer_ok(struct DWC2Unit *unit);
+LONG dwc2_iso_end_uf(struct DWC2Unit *unit);
 LONG dwc2_iso_next_wake(struct DWC2Unit *unit);
 
 /* src/xfer_intr.c */

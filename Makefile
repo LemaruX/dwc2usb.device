@@ -26,7 +26,7 @@ SRC    := src
 TOOLS  := tools
 
 VERSION  := 0
-REVISION := 12
+REVISION := 13
 DATE     := $(shell date +%d.%m.%Y)
 # Build time goes into the id string, so two builds from one day can be told
 # apart (a new binary only loads once the old one has been unloaded).
@@ -72,6 +72,11 @@ endif
 # when audio shares the hub (see NYET_UFRAMES_PERIODIC in src/split.c).
 ifdef SPLITNARROW
 DEV_CFLAGS += -DDWC2_SPLIT_NARROW
+endif
+# PACERSTOP=1: TEST ONLY - the system-timer pacer stops after ~3000 ticks, to
+# show the watchdog handing audio back to SOF. Never ship it.
+ifdef PACERSTOP
+DEV_CFLAGS += -DDWC2_PACER_STOP
 endif
 # SOFGAPLOG=1: TEST ONLY - log every lost start of frame with its time (Pi only).
 ifdef SOFGAPLOG

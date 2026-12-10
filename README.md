@@ -6,32 +6,33 @@ board (Pi Zero 2 W, Pi 3A+, Pi 3B). It drives the Pi's own USB controller, the
 Synopsys DWC2, so the USB stack can use keyboards, mice, hubs, mass storage,
 USB audio and more through it.
 
-**Version 0.12, build 1636. This is a test release.** It works well on the
+**Version 0.13, build 1424. This is a test release.** It works well on the
 machines it has been tested on, but it has not seen many setups yet. Reports
 are welcome: see [Reporting a problem](#reporting-a-problem).
 
 Pi 4 / CM4 users do not need this: use the Emu68 xHCI driver instead.
 
 
-## What's new in 0.12
+## What's new in 0.13
 
-- **One driver file for disk and Kickstart ROM.** The same
-  `dwc2usb.device` can now also be built into a custom Kickstart ROM, for
-  people who make their own (see [Using it from a Kickstart
-  ROM](#using-it-from-a-kickstart-rom)). Loaded from `DEVS:USBHardware` it
-  behaves exactly as before.
-- **Neptune** (the renamed Poseidon 6.x) is supported by the report tools:
-  `Dwc2Report` and `Dwc2Diag` recognise it and collect its device list and
-  log.
-- **More robust with fussier hubs.** Small changes to how the driver times
-  and retries transfers to devices behind a hub, and to the USB port's timing
-  calibration.
-- **Fixed: a transfer that finished at the very moment it was being stopped
-  could be thrown away.** It is now kept.
-- **Fixed: closing the driver while audio was still playing** did not stop
-  the audio stream cleanly. It now does.
-- **Dwc2Diag** `SYSTEM` now warns about an old input.device that stops the
-  keyboard and USB input after a warm reset (see Known issues).
+- **Much less CPU used while audio plays through a hub.** Behind a
+  high-speed hub the driver is now woken about once per USB frame, by the
+  Pi's system timer, instead of 8000 times a second. In testing this left
+  about a quarter more CPU free for other programs while audio played, with
+  the audio itself unchanged. The idea and the original code for this came
+  from Claude Schwarz, creator of the PiStorm.
+- **48kHz audio behind a hub:** the two halves of each audio packet are now
+  queued together, so they reach the hub back to back whatever else the
+  machine is doing.
+- **Faster USB sticks:** large reads are up to 15% faster (the driver now
+  moves up to 256K in one go instead of 64K).
+- **More tolerant of brief transmission errors**, following the USB
+  controller's own programming guide: an error that comes with an answer from
+  the device no longer counts towards giving up, a packet the device repeats
+  is no longer treated as a failure, and an incomplete packet from a
+  microphone or webcam is no longer passed on as data.
+- **Recovers by itself** when the USB controller shuts the port down after a
+  fault on the bus.
 
 The changes in earlier versions are listed in [CHANGES.md](CHANGES.md).
 
@@ -46,7 +47,7 @@ The changes in earlier versions are listed in [CHANGES.md](CHANGES.md).
 - **Hot-plugging**: unplugging and replugging devices, and whole hubs.
 - **USB audio** through `usbaudio.class` and AHI: directly on the Pi's port,
   behind a full-speed hub, or behind a high-speed hub.
-- **Mass storage**: with large files, up to about 23 MB/s reading and
+- **Mass storage**: with large files, up to about 31 MB/s reading and
   12 MB/s writing with a USB 2.0 stick behind a hub (Poseidon 4.5, or a 6.x
   stack with the stick-speed fix - see Known issues). A USB CD-ROM has also
   been used.
@@ -232,6 +233,9 @@ the USB stack.
 
 ## Thanks
 
+- **Claude Schwarz**, for creating the PiStorm, which this whole project
+  runs on, and for his ideas and code that cut the driver's CPU use while
+  audio plays in 0.13.
 - **flype**, for the design that lets one driver file work from a Kickstart
   ROM. His [smsc95xx.class](https://github.com/flype44/smsc95xx.class) brings
   the Pi 3B's onboard Ethernet to Poseidon through this driver, and his

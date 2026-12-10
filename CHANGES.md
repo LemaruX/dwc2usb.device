@@ -4,6 +4,30 @@ What changed in each release, newest first. The README describes the current
 version; known problems are in [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
 
 
+## 0.13
+
+- **Much less CPU used while audio plays through a hub.** Behind a
+  high-speed hub the driver is now woken about once per USB frame, by the
+  Pi's system timer, instead of 8000 times a second. In testing this left
+  about a quarter more CPU free for other programs while audio played, with
+  the audio itself unchanged. The idea and the original code for this came
+  from Claude Schwarz, creator of the PiStorm.
+- **48kHz audio behind a hub:** the two halves of each audio packet are now
+  queued together, so they reach the hub back to back whatever else the
+  machine is doing.
+- **Faster USB sticks:** large reads are up to 15% faster (the driver now
+  moves up to 256K in one go instead of 64K).
+- **More tolerant of brief transmission errors**, following the USB
+  controller's own programming guide: an error that comes with an answer from
+  the device no longer counts towards giving up, a packet the device repeats
+  is no longer treated as a failure, and an incomplete packet from a
+  microphone or webcam is no longer passed on as data.
+- **Recovers by itself** when the USB controller shuts the port down after a
+  fault on the bus.
+
+Tested with Poseidon 6.2.
+
+
 ## 0.12
 
 - **One driver file for disk and Kickstart ROM.** The same

@@ -269,6 +269,16 @@ gives the filesystem those settings. With Poseidon 6.1 or 6.2 the problem
 remains.
 
 
+## Not this driver: unplugging a USB stick right after copying can lose the copied files
+
+The FAT filesystem (fat95) keeps directory changes in memory for a few
+seconds after a copy. Pull the stick before it has written them, and files
+that finished copying can vanish. Use **USB > Eject**, or wait a few seconds
+after the copy has finished, before unplugging. If a "Please reinsert the
+disk" requester appears, plug the stick back in or choose Abort; if the stick
+then does not show up, unplug it and plug it in once more.
+
+
 ## Not this driver: no icon for a stick plugged back in after USB > Eject
 
 After a stick has been ejected with **USB > Eject** (or Trident's Eject) and

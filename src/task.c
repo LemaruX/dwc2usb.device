@@ -826,9 +826,30 @@ static void unit_task_entry(void)
          * the poll then runs on that very pass because the interrupt makes it
          * due. The timed poll is the fallback for interrupt mode being off,
          * which is exactly what PORT_POLL_MS was introduced for.
+         *
+         * Only an interrupt other than SOF counts as an event: the server
+         * masks those (du_IrqQuiet) until this pass has run. A start-of-frame
+         * wake - every frame while audio plays - is not one.
          */
-        if (sigs & unit->du_IrqSigMask) {
+        if ((sigs & unit->du_IrqSigMask) && unit->du_IrqQuiet) {
             rh_due = 0;                     /* an event: look now */
+        }
+
+        /*
+         * A WAKE BY START OF FRAME ALONE ONLY NEEDS THE AUDIO STAGED.
+         *
+         * While a stream runs the server wakes this task every frame. When
+         * that is the only reason for the pass - no request, no abort, no
+         * timer, no other interrupt (du_IrqQuiet), and no engine said it had
+         * work ready (wake > 0) - stage the next packet and sleep again. The
+         * other engines run on the pass their own wake-up causes.
+         */
+        if (unit->du_SofArmed && !unit->du_IrqQuiet && wake > 0 &&
+            sigs == unit->du_IrqSigMask) {
+            dwc2_iso_service(unit);
+            note_uf(unit->du_PassUf, &unit->du_PassUfMax,
+                    pass_start, uf_now(unit));
+            continue;
         }
         {
             ULONG now_ms = dwc2_now_ms(unit);

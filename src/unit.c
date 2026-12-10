@@ -320,7 +320,7 @@ BOOL dwc2_hw_init(struct DWC2Device *dd, APTR *regs_out)
 
     /* Host mode is forced rather than negotiated; there is no OTG partner. */
     dwc2_wr(regs, GUSBCFG, dwc2_rd(regs, GUSBCFG) | GUSBCFG_FORCEHOSTMODE);
-    timer_wait_ms(&timer, 50);      /* the core requires >25ms to settle */
+    timer_wait_ms(&timer, 70);      /* the core requires >=65ms to settle */
     dwc2_wr(regs, GUSBCFG, (dwc2_rd(regs, GUSBCFG) & ~GUSBCFG_TOUTCAL_MASK) |
                            GUSBCFG_TOUTCAL_MAX);
 
@@ -404,7 +404,7 @@ BOOL dwc2_core_reinit(struct DWC2Unit *unit)
             dwc2_rd(regs, GUSBCFG) & ~(GUSBCFG_ULPI_EXT_VBUS |
                                        GUSBCFG_TERM_SEL_DL));
     dwc2_wr(regs, GUSBCFG, dwc2_rd(regs, GUSBCFG) | GUSBCFG_FORCEHOSTMODE);
-    dwc2_delay_ms(unit, 50);        /* >25ms to settle, as at bring-up */
+    dwc2_delay_ms(unit, 70);        /* >=65ms to settle, as at bring-up */
     dwc2_wr(regs, GUSBCFG, (dwc2_rd(regs, GUSBCFG) & ~GUSBCFG_TOUTCAL_MASK) |
                            GUSBCFG_TOUTCAL_MAX);
     dwc2_wr(regs, GAHBCFG, dwc2_rd(regs, GAHBCFG) | GAHBCFG_DMA_EN |

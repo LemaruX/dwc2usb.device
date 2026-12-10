@@ -194,6 +194,7 @@ static BYTE iso_add(struct DWC2Unit *unit, struct IOUsbHWReq *io)
     s->split_part = 0;
     s->split_two = s->split_lost = 0;
     s->split_held = 0;
+    s->split_end_ch = 0xFF;
     s->split_slips = 0;
     memset(s->split_tgt_uf, 0, sizeof(s->split_tgt_uf));
     s->chk = 0;
@@ -232,8 +233,11 @@ static BYTE iso_rem(struct DWC2Unit *unit, struct IOUsbHWReq *io)
         s->running = 0;
         DBGF("iso rem ep=%ld: still running - stopped here\n", (LONG)s->ep);
         for (k = 0; k < DWC2_ISO_SLOTS; k++) {
-            if (s->slot[k].state == DWC2_SLOT_INFLIGHT && unit->du_Regs)
+            if (s->slot[k].state == DWC2_SLOT_INFLIGHT && unit->du_Regs) {
+                if (s->split_end_ch != 0xFF)
+                    dwc2_chan_stop(unit, s->split_end_ch, &res);
                 dwc2_chan_stop(unit, s->ch, &res);
+            }
             s->slot[k].state = DWC2_SLOT_FREE;
         }
         s->head = s->tail = s->reap = 0;
@@ -699,7 +703,7 @@ static BOOL stream_dispatch(struct DWC2Unit *unit, struct Dwc2IsoStream *s)
         ULONG f = dwc2_rd(regs, HFNUM) & HFNUM_FRNUM_WRAP;
 
         if (f != s->chk_uf && f != ((s->chk_uf - 1) & HFNUM_FRNUM_WRAP)) {
-            if (!(dwc2_rd(regs, HC_REG(s->ch, HCINT)) & HCINT_CHHLTD)) {
+            if (!(dwc2_rd(regs, HC_REG(s->chk_ch, HCINT)) & HCINT_CHHLTD)) {
                 if (s->chk == 1)
                     s->slips_all++;
                 else
@@ -776,6 +780,7 @@ static BOOL stream_dispatch(struct DWC2Unit *unit, struct Dwc2IsoStream *s)
             hcchar |= HCCHAR_ODDFRM;
         dwc2_wr(regs, HC_REG(s->ch, HCCHAR), hcchar | HCCHAR_CHENA);
         s->chk = 2;
+        s->chk_ch = s->ch;
         s->chk_uf = (UWORD)((fr + 1) & HFNUM_FRNUM_WRAP);
         return TRUE;
     }
@@ -787,7 +792,40 @@ static BOOL stream_dispatch(struct DWC2Unit *unit, struct Dwc2IsoStream *s)
      * frame's packet can go out on the next frame rather than waiting for a
      * task pass.
      */
-    if (sl->state == DWC2_SLOT_INFLIGHT &&
+    if (sl->state == DWC2_SLOT_INFLIGHT && s->split_end_ch != 0xFF) {
+        /* A two-part packet with its END on the other channel is done when
+         * both halves have halted. An END that never halts (a BEGIN that
+         * slipped behind it, or a vanished port) must not hold the stream:
+         * two microframes past its target the packet is retired anyway and
+         * counted lost; the channel is only reused once it is idle (see
+         * below). */
+        ULONG hb = dwc2_rd(regs, HC_REG(s->ch, HCINT));
+
+        if (hb & HCINT_CHHLTD) {
+            ULONG he = dwc2_rd(regs, HC_REG(s->split_end_ch, HCINT));
+            ULONG f = dwc2_rd(regs, HFNUM) & HFNUM_FRNUM_WRAP;
+
+            if ((he & HCINT_CHHLTD) || dwc2_uf_since(f, s->chk_uf) >= 2) {
+                if (!(he & HCINT_CHHLTD) ||
+                    !(hb & (HCINT_ACK | HCINT_XFERCOMP))) {
+                    if (s->split_lost < 4) {
+                        s->lost_delta[s->split_lost] =
+                            (UWORD)dwc2_uf_since(f, s->chk_uf);
+                        s->lost_hcint[s->split_lost] = hb;
+                        s->lost_pkt[s->split_lost] = s->split_two;
+                    }
+                    s->split_lost++;
+                }
+                sl->hcint_begin = hb;
+                sl->hcint = (he & HCINT_CHHLTD) ? he : hb;
+                sl->hctsiz_end = dwc2_rd(regs, HC_REG(s->split_end_ch, HCTSIZ));
+                s->split_end_ch = 0xFF;
+                sl->state = DWC2_SLOT_DONE;
+                s->head = (UBYTE)((s->head + 1) % DWC2_ISO_SLOTS);
+                sl = &s->slot[s->head];
+            }
+        }
+    } else if (sl->state == DWC2_SLOT_INFLIGHT &&
         ((hcint = dwc2_rd(regs, HC_REG(s->ch, HCINT))) & HCINT_CHHLTD)) {
         sl->hcint = hcint;              /* read once: MMIO here is a bus
                                          * transaction to the Pi, not a load */
@@ -932,25 +970,73 @@ static BOOL stream_dispatch(struct DWC2Unit *unit, struct Dwc2IsoStream *s)
         s->split_tgt_uf[fr & 7]++;
     if (s->split && !two) {
         s->chk = 1;
+        s->chk_ch = s->ch;
         s->chk_uf = (UWORD)fr;
     }
     if (two) {
-        /* The microframe the BEGIN is aimed at - one ahead, the parity just
-         * written - so the END is armed at its SOF and goes in the next. */
-        s->split_part = 1;
+        /*
+         * THE END ARMED NOW, ON THE OTHER ISO CHANNEL, aimed at the microframe
+         * after the BEGIN's. Both halves are then queued in the core before
+         * the BEGIN's microframe starts, and the core sends them in
+         * consecutive microframes with no interrupt in between - so the END
+         * reaches the TT at the very start of its microframe whatever the
+         * interrupt latency. Only while the other stream is not running and
+         * its channel is idle, and only if the BEGIN's microframe has not
+         * begun yet: a BEGIN that slipped would otherwise go AFTER its END.
+         * Otherwise the END is armed at the BEGIN's microframe, as below.
+         */
+        struct Dwc2IsoStream *o = &unit->du_IsoStream[s == unit->du_IsoStream];
+        UBYTE och = (UBYTE)(DWC2_ISO_CH0 + (s == unit->du_IsoStream));
+        ULONG now = dwc2_rd(regs, HFNUM) & HFNUM_FRNUM_WRAP;
+
         s->split_held = 0;
         s->split_uf = (UWORD)fr;
         s->split_two++;
+        if (!(o->rt && o->running) &&
+            now == ((fr - 1) & HFNUM_FRNUM_WRAP) &&
+            !(dwc2_rd(regs, HC_REG(och, HCCHAR)) & HCCHAR_CHENA)) {
+            ULONG ec = sl->hcchar & ~(HCCHAR_ODDFRM | HCCHAR_CHDIS);
+
+            if ((fr + 1) & 1)
+                ec |= HCCHAR_ODDFRM;
+            dwc2_wr(regs, HC_REG(och, HCINT), 0xFFFFFFFFUL);
+            dwc2_wr(regs, HC_REG(och, HCINTMSK), 0);
+            dwc2_wr(regs, HC_REG(och, HCSPLT),
+                    (s->hcsplt & ~HCSPLT_XACTPOS_ALL) | HCSPLT_XACTPOS_END);
+            dwc2_wr(regs, HC_REG(och, HCTSIZ),
+                    (sl->xfer - DWC2_SPLIT_MAX) | (1UL << HCTSIZ_PKTCNT_SHIFT) |
+                    HCTSIZ_PID_DATA0);
+            dwc2_wr(regs, HC_REG(och, HCDMA), sl->hcdma + DWC2_SPLIT_MAX);
+            dwc2_wr(regs, HC_REG(och, HCCHAR), ec | HCCHAR_CHENA);
+            o->primed = FALSE;      /* its channel's registers are ours now */
+            s->split_part = 0;
+            s->split_end_ch = och;
+            s->chk = 2;
+            s->chk_ch = och;
+            s->chk_uf = (UWORD)((fr + 1) & HFNUM_FRNUM_WRAP);
+        } else {
+            /* The microframe the BEGIN is aimed at - one ahead, the parity
+             * just written - so the END is armed at its SOF and goes in the
+             * next. */
+            s->split_part = 1;
+            s->split_end_ch = 0xFF;
+        }
     }
 
     /* Frame spacing of what actually reaches the wire. With dispatch on the
-     * frame clock this should be almost entirely gap 1. */
+     * frame clock this should be almost entirely gap 1.
+     *
+     * A split packet is counted by the frame it SERVES, not the one it was
+     * armed in: a start-split armed in microframe 6 or 7 serves the next
+     * frame, and one armed late in microframes 0-5 still serves its own.
+     * Counted by the arming frame, such a late but on-time packet would
+     * show as a false "gap 2 then gap 0". */
     {
         ULONG now = dwc2_rd(regs, HFNUM) & HFNUM_FRNUM_WRAP;
         ULONG wrap = HFNUM_FRNUM_WRAP, gap;
 
-        if (s->split) {             /* HFNUM counts microframes there */
-            now >>= 3;
+        if (s->split) {
+            now = s->split_frame;
             wrap >>= 3;
         }
         gap = (now - s->last_send_frame) & wrap;
@@ -981,6 +1067,76 @@ void dwc2_iso_dispatch(struct DWC2Unit *unit)
     }
 }
 
+/*
+ * HIGH-SPEED SOF: MOST MICROFRAMES HAVE NOTHING TO DO.
+ *
+ * Behind a high-speed hub SOF arrives every microframe, but a split stream
+ * acts only in microframes 6 and 7 (the start-split goes in 7), while a
+ * slip check or a 48kHz END is due, or when its frame's packet has not gone
+ * yet (the late fallback in microframes 0-5). Anything else returns at once
+ * without a register access. A stream that is NOT split on a high-speed port
+ * (a high-speed device) needs every microframe and is never skipped.
+ *
+ * Called from the interrupt server: memory reads only.
+ */
+BOOL dwc2_iso_sof_skip(struct DWC2Unit *unit, UWORD fr)
+{
+    ULONG i;
+
+    if ((fr & 7) >= 6)
+        return FALSE;
+    for (i = 0; i < DWC2_ISO_STREAMS; i++) {
+        struct Dwc2IsoStream *s = &unit->du_IsoStream[i];
+
+        if (!s->rt || !s->running)
+            continue;
+        if (!s->split || s->split_part || s->chk)
+            return FALSE;
+        if (!s->split_sent || s->split_frame != (UWORD)(fr >> 3))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/* TRUE when at least one stream runs and every running stream is a split
+ * stream: then the system-timer pacer can stand in for SOF (src/irq.c). */
+BOOL dwc2_iso_pacer_ok(struct DWC2Unit *unit)
+{
+    ULONG i;
+    BOOL any = FALSE;
+
+    for (i = 0; i < DWC2_ISO_STREAMS; i++) {
+        struct Dwc2IsoStream *s = &unit->du_IsoStream[i];
+
+        if (!s->rt || !s->running)
+            continue;
+        if (!s->split)
+            return FALSE;
+        any = TRUE;
+    }
+    return any;
+}
+
+/*
+ * The microframe a two-part packet's END is waiting for - the BEGIN's own
+ * microframe, at whose start the END is armed for the next one - or -1 when
+ * none is. Streams arm their BEGINs together, so the first one found serves.
+ * For the pacer, which must wake there because no SOF will.
+ */
+LONG dwc2_iso_end_uf(struct DWC2Unit *unit)
+{
+    ULONG i;
+    LONG best = -1;
+
+    for (i = 0; i < DWC2_ISO_STREAMS; i++) {
+        struct Dwc2IsoStream *s = &unit->du_IsoStream[i];
+
+        if (s->rt && s->running && s->split_part && best < 0)
+            best = (LONG)s->split_uf;
+    }
+    return best;
+}
+
 /* The packet has gone (or failed): hand the buffer back to the class. */
 static void stream_collect(struct DWC2Unit *unit, struct Dwc2IsoStream *s,
                            int k, struct Dwc2ChanResult *res)
@@ -994,8 +1150,13 @@ static void stream_collect(struct DWC2Unit *unit, struct Dwc2IsoStream *s,
     CachePostDMA(buf, &maplen, flags);
 
     if (s->dir_in) {
-        /* What actually arrived, copied into the buffer the class gave us. */
-        ULONG got = sl->xfer - (res->hctsiz & HCTSIZ_XFERSIZE_MASK);
+        /* What actually arrived, copied into the buffer the class gave us.
+         * Only a completed packet counts: after a transaction error, babble
+         * or a frame overrun the bounce buffer may hold a partial packet,
+         * and the class gets an empty frame instead (Synopsys programming
+         * model, isochronous IN in DMA mode). */
+        ULONG got = (res->hcint & HCINT_XFERCOMP)
+                  ? sl->xfer - (res->hctsiz & HCTSIZ_XFERSIZE_MASK) : 0;
 
         if (got > sl->br.ubr_Length)
             got = sl->br.ubr_Length;
@@ -1187,6 +1348,15 @@ static BYTE iso_start(struct DWC2Unit *unit, struct IOUsbHWReq *io)
     s->head = s->tail = s->reap = 0;
     for (i = 0; i < DWC2_ISO_SLOTS; i++)
         s->slot[i].state = DWC2_SLOT_FREE;
+    /* The other stream may have an END armed on this channel (see
+     * stream_dispatch); it gives way to this stream. That stream retires
+     * the packet on its own once the END is overdue. */
+    if (unit->du_Regs &&
+        (dwc2_rd(unit->du_Regs, HC_REG(s->ch, HCCHAR)) & HCCHAR_CHENA)) {
+        struct Dwc2ChanResult res;
+
+        dwc2_chan_stop(unit, s->ch, &res);
+    }
     s->staged = 0;
     s->depth = unit->du_IsoDepth;       /* what this session has learned */
     s->low_staged = 0xFF;
@@ -1222,6 +1392,7 @@ static BYTE iso_start(struct DWC2Unit *unit, struct IOUsbHWReq *io)
     s->split_part = 0;
     s->split_two = s->split_lost = 0;
     s->split_held = 0;
+    s->split_end_ch = 0xFF;
     s->split_slips = 0;
     memset(s->split_tgt_uf, 0, sizeof(s->split_tgt_uf));
     s->chk = 0;
@@ -1466,6 +1637,8 @@ static void stream_drain(struct DWC2Unit *unit, struct Dwc2IsoStream *s)
 
         if (sl->state == DWC2_SLOT_INFLIGHT) {
             if (unit->du_Regs) {
+                if (s->split_end_ch != 0xFF)
+                    dwc2_chan_stop(unit, s->split_end_ch, &res);
                 dwc2_chan_stop(unit, s->ch, &res);
             } else {
                 res.hcint = 0;

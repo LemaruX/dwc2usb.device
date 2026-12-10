@@ -14,8 +14,9 @@
  * ordinary Amiga EXTER (level 6) interrupt: Emu68 masks ARM IRQs on core 0
  * as it raises the 68k interrupt and unmasks them only once the 68k's IPL
  * drops below 6, and clearing EXTER in INTREQ (which exec's level-6 handler
- * does) acknowledges it. So this is a plain INTB_EXTER server - shared with
- * CIA-B, so it always lets the chain continue.
+ * does) acknowledges it. So this is a plain INTB_EXTER server, shared with
+ * CIA-B: it sits ahead of CIA-B's server and ends the chain only when it
+ * served an interrupt of its own.
  *
  * The USB line is level triggered. The server therefore only QUIETENS the
  * controller (masking non-SOF sources in GINTMSK) and signals the unit
@@ -58,44 +59,81 @@
  * between masking and the line dropping cannot. */
 #define STUCK_LIMIT     64
 
-void dwc2_isr_body(struct DWC2Unit *unit asm("a1"));
+/* The BCM283x system timer, relative to its devicetree base (du_SysTimer).
+ * Compare 3 is free for the ARM side (the VideoCore uses 0 and 2); its match
+ * is GPU IRQ 3, bit 3 of the Pi 3 controller's bank 1. */
+#define ST_CS           0x00
+#define ST_CLO          0x04
+#define ST_C3           0x18
+#define ST_M3           (1UL << 3)
+
+/* Server priorities on INTB_EXTER. Above ciab.resource (120), so a USB or
+ * pacer interrupt is served without CIA-B's register reads first, and the
+ * chain then stops there. A CIA-B interrupt arriving at the same moment keeps
+ * its line up and is served on the very next entry. */
+#define PRI_USB         125
+#define PRI_PACER       126
+
+/* The pacer aims this far into a microframe, so the core's frame counter has
+ * certainly moved on when the server reads it (the system timer and the USB
+ * clock come from different crystals). */
+#define PACER_MARGIN_US 10
+/* The pacer counts as dead when it has not fired for this long. It fires
+ * every millisecond, so this is ten missed ticks. */
+#define PACER_DEAD_MS   10
+
+ULONG dwc2_isr_body(struct DWC2Unit *unit asm("a1"));
+ULONG dwc2_pacer_body(struct DWC2Unit *unit asm("a1"));
 
 /*
  * Exec calls a server with is_Data in A1 and decides whether to continue the
- * chain from the Z flag on return. What compiled C leaves in the condition
- * codes is not something to rely on, so this stub always returns D0 = 0 with
- * Z set: "continue", which CIA-B's server on the same chain depends on.
+ * chain from the Z flag on return: Z clear ends the chain, Z set continues
+ * it. What compiled C leaves in the condition codes is not something to rely
+ * on, so the stubs set Z from D0 themselves. The bodies return 0 ("not ours")
+ * unless they served an interrupt of their own - CIA-B's server further down
+ * the chain depends on that.
  */
 asm("       .text                       \n"
     "       .even                       \n"
     "_dwc2_isr_stub:                    \n"
     "       jsr     _dwc2_isr_body      \n"
-    "       moveq   #0,d0               \n"
+    "       tst.l   d0                  \n"
+    "       rts                         \n"
+    "       .even                       \n"
+    "_dwc2_pacer_stub:                  \n"
+    "       jsr     _dwc2_pacer_body    \n"
+    "       tst.l   d0                  \n"
     "       rts                         \n");
 void dwc2_isr_stub(void);
+void dwc2_pacer_stub(void);
 
-void __attribute__((used)) dwc2_isr_body(struct DWC2Unit *unit asm("a1"))
+ULONG __attribute__((used)) dwc2_isr_body(struct DWC2Unit *unit asm("a1"))
 {
     struct ExecBase *SysBase = unit->du_SysBase;
     APTR  regs = unit->du_Regs;
-    ULONG gahb = dwc2_rd(regs, GAHBCFG);
-    ULONG sts;
+    ULONG msk = unit->du_GintMsk;
+    ULONG sts = 0;
 
-    if (!(gahb & GAHBCFG_GLBL_INTR_EN)) {
-        /*
-         * Our enable is already off, so the USB line should be low. If the
-         * controller still shows it pending, it is stuck: cut it off at the
-         * source rather than let it hold level 6 forever.
-         */
-        if (unit->du_IrqIntc &&
-            (dwc2_rd(unit->du_IrqIntc, INTC_PEND1) & unit->du_IrqBit)) {
-            dwc2_wr(unit->du_IrqIntc, INTC_DIS1, unit->du_IrqBit);
-            unit->du_IrqKilled = TRUE;
+    if (!msk) {
+        /* Nothing enabled. Only then is the global enable worth reading -
+         * the usual entry reads one register fewer. */
+        if (!(dwc2_rd(regs, GAHBCFG) & GAHBCFG_GLBL_INTR_EN)) {
+            /*
+             * Our enable is already off, so the USB line should be low. If
+             * the controller still shows it pending, it is stuck: cut it off
+             * at the source rather than let it hold level 6 forever.
+             */
+            if (unit->du_IrqIntc &&
+                (dwc2_rd(unit->du_IrqIntc, INTC_PEND1) & unit->du_IrqBit)) {
+                dwc2_wr(unit->du_IrqIntc, INTC_DIS1, unit->du_IrqBit);
+                unit->du_IrqKilled = TRUE;
+            }
+            return 0;
         }
-        return;
+        /* Enabled but fully masked: fall through to the stuck-line guard. */
+    } else {
+        sts = dwc2_rd(regs, GINTSTS) & msk;
     }
-
-    sts = dwc2_rd(regs, GINTSTS) & dwc2_rd(regs, GINTMSK);
     if (!sts) {
         /*
          * STUCK-LINE GUARD. Normally this is just CIA-B's interrupt - it
@@ -115,7 +153,7 @@ void __attribute__((used)) dwc2_isr_body(struct DWC2Unit *unit asm("a1"))
         } else {
             unit->du_StuckSeen = 0;
         }
-        return;                     /* not ours - CIA-B shares this chain */
+        return 0;                   /* not ours - CIA-B shares this chain */
     }
     unit->du_StuckSeen = 0;
 
@@ -163,8 +201,12 @@ void __attribute__((used)) dwc2_isr_body(struct DWC2Unit *unit asm("a1"))
          * Safe at interrupt level because everything expensive was done in
          * advance - the class's hook, the copy, CachePreDMA all happen on the
          * task. This writes five registers from a staged slot and returns.
+         *
+         * At high speed most microframes have nothing to launch;
+         * dwc2_iso_sof_skip() says so from memory, without a register read.
          */
-        if (unit->du_IsoIsrDispatch)
+        if (unit->du_IsoIsrDispatch &&
+            !(unit->du_SofHs && dwc2_iso_sof_skip(unit, fr)))
             dwc2_iso_dispatch(unit);
     }
 
@@ -200,7 +242,10 @@ void __attribute__((used)) dwc2_isr_body(struct DWC2Unit *unit asm("a1"))
          * Masking a source in GINTMSK drops the line just as surely, so non-SOF
          * events are still held off until the task has serviced them.
          */
-        dwc2_wr(regs, GINTMSK, unit->du_SofArmed ? GINTSTS_SOF : 0);
+        ULONG quiet = (unit->du_SofArmed && !unit->du_PacerOn) ? GINTSTS_SOF : 0;
+
+        unit->du_GintMsk = quiet;
+        dwc2_wr(regs, GINTMSK, quiet);
         unit->du_IrqQuiet = TRUE;
     }
 
@@ -229,11 +274,183 @@ void __attribute__((used)) dwc2_isr_body(struct DWC2Unit *unit asm("a1"))
         UWORD f = (UWORD)(unit->du_SofLastFr >> 3);
 
         if (f == unit->du_SofWakeFr)
-            return;
+            return 1;
         unit->du_SofWakeFr = f;
     }
 
     Signal(unit->du_Task, unit->du_IrqSigMask);
+    return 1;
+}
+
+/*
+ * THE SYSTEM-TIMER PACER.
+ *
+ * Behind a high-speed hub a split audio stream needs the server once a frame,
+ * in microframe 6, where the start-split is armed ahead for microframe 7 -
+ * and, for a 48kHz packet, once more at the start of microframe 7 to arm the
+ * END for microframe 0 (see stream_dispatch). SOF would interrupt every
+ * microframe to provide that: 8000 interrupts a second for one or two useful
+ * ones a frame, every one an entry through exec's level-6 chain.
+ *
+ * Instead the Pi's system timer compare 3 is aimed at exactly those moments,
+ * computed from the core's own frame counter at each entry: the microframe
+ * number and the time left in it (FRREM, in 60MHz ticks at high speed). So
+ * there is no drift to correct - every entry re-reads where the bus is.
+ *
+ * The END is normally armed together with its BEGIN, in microframe 6, on the
+ * other iso channel (see stream_dispatch): measured, a channel armed in
+ * microframe N goes out in the NEXT microframe of matching parity, never in N
+ * itself, so an END aimed at microframe 0 waits for it although microframe 6
+ * has the same parity. The second entry is the fallback for when that is not
+ * possible (the other stream running, or its channel still busy).
+ *
+ * A compare written for a moment that has already passed would not match
+ * again for 71 minutes, so every write is checked against the counter
+ * afterwards. All loops are bounded by a count.
+ */
+static ULONG pacer_us(ULONG hfnum)
+{
+    return (hfnum >> 16) / 60;          /* FRREM: 60MHz ticks -> us */
+}
+
+/* Aim compare 3 at the start of the microframe `d` ahead of the current one
+ * (d >= 1). Returns FALSE if that moment had passed before the write landed. */
+static BOOL pacer_aim(APTR st, ULONG hfnum, ULONG clo, ULONG d)
+{
+    ULONG target = clo + pacer_us(hfnum) + (d - 1) * 125 + PACER_MARGIN_US;
+
+    dwc2_wr(st, ST_C3, target);
+    return (LONG)(dwc2_rd(st, ST_CLO) - target) < 0;
+}
+
+/* Aim at microframe 6 of the next frame. Never leaves the compare dead. */
+static void pacer_aim_frame(struct DWC2Unit *unit)
+{
+    APTR  st = unit->du_SysTimer;
+    ULONG hf = dwc2_rd(unit->du_Regs, HFNUM);
+    ULONG clo = dwc2_rd(st, ST_CLO);
+    ULONG d = (6 - (hf & 7)) & 7;
+
+    if (!pacer_aim(st, hf, clo, d ? d : 8))
+        dwc2_wr(st, ST_C3, dwc2_rd(st, ST_CLO) + 50);
+}
+
+ULONG __attribute__((used)) dwc2_pacer_body(struct DWC2Unit *unit asm("a1"))
+{
+    struct ExecBase *SysBase = unit->du_SysBase;
+    APTR  st = unit->du_SysTimer;
+    APTR  regs = unit->du_Regs;
+    ULONG hf, n;
+    UWORD fr;
+
+    if (!unit->du_PacerOn || !(dwc2_rd(st, ST_CS) & ST_M3))
+        return 0;                       /* not ours */
+    dwc2_wr(st, ST_CS, ST_M3);          /* write-1-to-clear: line drops */
+    unit->du_PacerTicks++;
+#ifdef DWC2_PACER_STOP
+    /* TEST ONLY: stop re-aiming after a few seconds, as if another program
+     * had taken compare 3, so the watchdog can be seen to take over. */
+    if (unit->du_PacerTicks > 3000)
+        return 1;
+#endif
+
+    unit->du_SofCount++;
+    unit->du_IrqCount++;
+
+    /* Frames between entries, as the SOF path counts microframes. */
+    hf = dwc2_rd(regs, HFNUM);
+    fr = (UWORD)(hf & HFNUM_FRNUM_WRAP);
+    if (unit->du_SofLastFr != 0xFFFF) {
+        UWORD d = (UWORD)(((fr >> 3) - (unit->du_SofLastFr >> 3)) &
+                          (HFNUM_FRNUM_WRAP >> 3));
+        if (d > 1)
+            unit->du_SofMissed += d - 1;
+    }
+    unit->du_SofLastFr = fr;
+
+    if (unit->du_IsoIsrDispatch)
+        dwc2_iso_dispatch(unit);
+
+    /*
+     * A 48kHz END is due: wake at the start of its BEGIN's microframe. If
+     * that has already come, arm it now. Bounded: a pass either arms the
+     * END, records it lost, or (a slipped BEGIN) moves it two microframes on.
+     */
+    for (n = 0; n < 3; n++) {
+        LONG  want = dwc2_iso_end_uf(unit);
+        ULONG clo, d;
+
+        if (want < 0)
+            break;
+        hf  = dwc2_rd(regs, HFNUM);
+        clo = dwc2_rd(st, ST_CLO);
+        d = ((ULONG)want - (hf & HFNUM_FRNUM_WRAP)) & HFNUM_FRNUM_WRAP;
+        if (d >= 1 && d <= 8) {
+            if (pacer_aim(st, hf, clo, d))
+                goto woken;
+            continue;                   /* passed while writing: look again */
+        }
+        dwc2_iso_dispatch(unit);        /* its microframe has come (or gone) */
+    }
+    pacer_aim_frame(unit);
+
+woken:
+    /* Wake the task once per frame, as the SOF path does at high speed. */
+    {
+        UWORD f = (UWORD)(fr >> 3);
+
+        if (f == unit->du_SofWakeFr)
+            return 1;
+        unit->du_SofWakeFr = f;
+    }
+    Signal(unit->du_Task, unit->du_IrqSigMask);
+    return 1;
+}
+
+/* On the unit task. */
+static BOOL pacer_start(struct DWC2Unit *unit)
+{
+    struct ExecBase *SysBase = unit->du_SysBase;
+    APTR st = unit->du_SysTimer;
+
+    if (unit->du_PacerOn)
+        return TRUE;
+    if (!st || !unit->du_IrqIntc)
+        return FALSE;
+
+    unit->du_PacerServer.is_Node.ln_Type = NT_INTERRUPT;
+    unit->du_PacerServer.is_Node.ln_Pri  = PRI_PACER;
+    unit->du_PacerServer.is_Node.ln_Name = (char *)DWC2_DEVICE_NAME;
+    unit->du_PacerServer.is_Data         = unit;
+    unit->du_PacerServer.is_Code         = (void (*)())dwc2_pacer_stub;
+    AddIntServer(INTB_EXTER, &unit->du_PacerServer);
+
+    Disable();
+    dwc2_wr(st, ST_CS, ST_M3);                  /* drop a stale match */
+    unit->du_PacerOn = TRUE;
+    unit->du_PacerSeen = unit->du_PacerTicks;
+    unit->du_PacerSeenMs = dwc2_now_ms(unit);
+    pacer_aim_frame(unit);
+    dwc2_wr(unit->du_IrqIntc, INTC_EN1, ST_M3); /* write-1-to-set */
+    Enable();
+    DBGF("irq: system-timer pacer on (instead of high-speed SOF)\n");
+    return TRUE;
+}
+
+/* On the unit task. */
+static void pacer_stop(struct DWC2Unit *unit)
+{
+    struct ExecBase *SysBase = unit->du_SysBase;
+
+    if (!unit->du_PacerOn)
+        return;
+    Disable();
+    dwc2_wr(unit->du_IrqIntc, INTC_DIS1, ST_M3);
+    dwc2_wr(unit->du_SysTimer, ST_CS, ST_M3);
+    unit->du_PacerOn = FALSE;
+    Enable();
+    RemIntServer(INTB_EXTER, &unit->du_PacerServer);
+    DBGF("irq: system-timer pacer off\n");
 }
 
 /* Called on the unit task, which owns du_IrqSigMask. */
@@ -252,7 +469,7 @@ BOOL dwc2_irq_enable(struct DWC2Unit *unit)
     }
 
     unit->du_IrqServer.is_Node.ln_Type = NT_INTERRUPT;
-    unit->du_IrqServer.is_Node.ln_Pri  = 0;
+    unit->du_IrqServer.is_Node.ln_Pri  = PRI_USB;
     unit->du_IrqServer.is_Node.ln_Name = (char *)DWC2_DEVICE_NAME;
     unit->du_IrqServer.is_Data         = unit;
     unit->du_IrqServer.is_Code         = (void (*)())dwc2_isr_stub;
@@ -260,6 +477,7 @@ BOOL dwc2_irq_enable(struct DWC2Unit *unit)
 
     /* Core side: which events, and every channel's halt. */
     dwc2_wr(regs, GINTSTS, IRQ_GINTMSK);            /* drop stale W1C events */
+    unit->du_GintMsk = IRQ_GINTMSK;
     dwc2_wr(regs, GINTMSK, IRQ_GINTMSK);
     dwc2_wr(regs, HAINTMSK, (1UL << DWC2_NUM_CHANNELS) - 1);
     unit->du_IrqOn     = TRUE;                      /* chan_start arms HCINTMSK */
@@ -290,8 +508,10 @@ void dwc2_irq_disable(struct DWC2Unit *unit, const char *why)
     if (!unit->du_IrqOn)
         return;
 
+    pacer_stop(unit);
     dwc2_wr(unit->du_IrqIntc, INTC_DIS1, unit->du_IrqBit);
     dwc2_wr(regs, GAHBCFG, dwc2_rd(regs, GAHBCFG) & ~GAHBCFG_GLBL_INTR_EN);
+    unit->du_GintMsk = 0;
     dwc2_wr(regs, GINTMSK, 0);
     dwc2_wr(regs, HAINTMSK, 0);
     for (ch = 0; ch < DWC2_NUM_CHANNELS; ch++)
@@ -318,14 +538,64 @@ void dwc2_irq_disable(struct DWC2Unit *unit, const char *why)
  * interrupts a second. It is therefore armed ONLY while an isochronous stream
  * is running, and masked again as soon as the last one stops. It was tried for
  * the periodic scheduler too and is not used there - see the note in task.c.
+ *
+ * On a high-speed port with only split streams running, the system-timer
+ * pacer stands in for SOF (see dwc2_pacer_body); SOF stays masked then. The
+ * choice is re-made on every call, so a stream that needs every microframe
+ * (a high-speed device) switches SOF back on when it starts.
+ *
+ * Called on every pass: cheap when nothing changes.
  */
 void dwc2_irq_sof(struct DWC2Unit *unit, BOOL on)
 {
     struct ExecBase *SysBase = unit->du_SysBase;
     APTR regs = unit->du_Regs;
+    BOOL pacer;
 
-    if (!unit->du_IrqOn || unit->du_SofArmed == on)
+    if (!unit->du_IrqOn)
         return;
+
+    if (!on) {
+        if (!unit->du_SofArmed)
+            return;
+        pacer_stop(unit);
+        Disable();
+        unit->du_SofArmed = FALSE;
+        unit->du_GintMsk = unit->du_IrqQuiet ? 0 : IRQ_GINTMSK;
+        dwc2_wr(regs, GINTMSK, unit->du_GintMsk);
+        Enable();
+        return;
+    }
+
+    if (!unit->du_SofArmed) {
+        unit->du_SofLastFr = 0xFFFF;                /* new run: no gap yet */
+        unit->du_SofWakeFr = 0xFFFF;
+        unit->du_SofHs = (dwc2_rd(regs, HPRT0) & HPRT_SPD_MASK) ==
+                         HPRT_SPD_HIGH;
+    }
+    /* The watchdog (see du_PacerDead). The task comes here at least every
+     * DWC2_ISO_SOF_FALLBACK_MS even with the pacer silent. */
+    if (unit->du_PacerOn) {
+        ULONG now = dwc2_now_ms(unit);
+
+        if (unit->du_PacerTicks != unit->du_PacerSeen) {
+            unit->du_PacerSeen = unit->du_PacerTicks;
+            unit->du_PacerSeenMs = now;
+        } else if (now - unit->du_PacerSeenMs >= PACER_DEAD_MS) {
+            unit->du_PacerDead = TRUE;
+            DBGF("irq: system-timer pacer silent for %ldms - SOF from now on\n",
+                 (LONG)(now - unit->du_PacerSeenMs));
+        }
+    }
+    pacer = unit->du_SofHs && unit->du_SysTimer && unit->du_IrqIntc &&
+            !unit->du_PacerDead && dwc2_iso_pacer_ok(unit);
+    if (unit->du_SofArmed && pacer == unit->du_PacerOn)
+        return;                                     /* nothing changes */
+
+    if (pacer)
+        pacer = pacer_start(unit);
+    else
+        pacer_stop(unit);
 
     /*
      * Under Disable() because the server reads du_SofArmed and writes GINTMSK
@@ -334,16 +604,14 @@ void dwc2_irq_sof(struct DWC2Unit *unit, BOOL on)
      * event the task has not serviced yet.
      */
     Disable();
-    unit->du_SofArmed = on;
-    if (on) {
+    if (!unit->du_SofArmed || !pacer)
+        unit->du_SofLastFr = 0xFFFF;                /* clock changed */
+    unit->du_SofArmed = TRUE;
+    if (!pacer)
         dwc2_wr(regs, GINTSTS, GINTSTS_SOF);        /* drop a stale one */
-        unit->du_SofLastFr = 0xFFFF;                /* new run: no gap yet */
-        unit->du_SofHs = (dwc2_rd(regs, HPRT0) & HPRT_SPD_MASK) ==
-                         HPRT_SPD_HIGH;
-        unit->du_SofWakeFr = 0xFFFF;
-    }
-    dwc2_wr(regs, GINTMSK, (unit->du_IrqQuiet ? 0 : IRQ_GINTMSK) |
-                           (on ? GINTSTS_SOF : 0));
+    unit->du_GintMsk = (unit->du_IrqQuiet ? 0 : IRQ_GINTMSK) |
+                       (pacer ? 0 : GINTSTS_SOF);
+    dwc2_wr(regs, GINTMSK, unit->du_GintMsk);
     Enable();
 }
 
@@ -382,8 +650,9 @@ void dwc2_irq_rearm(struct DWC2Unit *unit)
     if (unit->du_IrqQuiet) {
         Disable();
         unit->du_IrqQuiet = FALSE;
-        dwc2_wr(unit->du_Regs, GINTMSK,
-                IRQ_GINTMSK | (unit->du_SofArmed ? GINTSTS_SOF : 0));
+        unit->du_GintMsk = IRQ_GINTMSK |
+            ((unit->du_SofArmed && !unit->du_PacerOn) ? GINTSTS_SOF : 0);
+        dwc2_wr(unit->du_Regs, GINTMSK, unit->du_GintMsk);
         Enable();
     }
 }
@@ -425,8 +694,13 @@ void dwc2_reset_quiesce(struct DWC2Unit *unit)
     if (!unit)
         return;
 
-    /* First the interrupt, at the Pi's controller: nothing may assert level 6
+    /* First the interrupts, at the Pi's controller: nothing may assert level 6
      * once the OS that would service it is gone. */
+    if (unit->du_PacerOn && unit->du_IrqIntc && unit->du_SysTimer) {
+        dwc2_wr(unit->du_IrqIntc, INTC_DIS1, ST_M3);
+        dwc2_wr(unit->du_SysTimer, ST_CS, ST_M3);
+        unit->du_PacerOn = FALSE;
+    }
     if (unit->du_IrqIntc && unit->du_IrqBit)
         dwc2_wr(unit->du_IrqIntc, INTC_DIS1, unit->du_IrqBit);
 

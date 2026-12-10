@@ -59,8 +59,9 @@
  * channel indefinitely. Progress and the data toggle are preserved across
  * the slice, so the transfer just resumes where the bus got to.
  *
- * Well above the few milliseconds a full 64K chunk takes at high speed, so
- * transfers that are making progress never see it.
+ * Well above the time a full chunk takes - under 10ms at high speed (511
+ * packets of 512 bytes), about 35ms at full speed (511 of 64) - so transfers
+ * that are making progress never see it.
  */
 #define CHUNK_SLICE_MS      100
 
@@ -405,9 +406,13 @@ static void chunk_start(struct DWC2Unit *unit, struct Dwc2BulkSlot *s, int ch,
     /* HCTSIZ.PktCnt is 10 bits: 1023 packets at most, or the count spills
      * into the PID field. A full-speed device with small packets reaches that
      * well inside one buffer (64K of 16-byte packets is 4096). Cap at 511
-     * packets, the safe maximum for this core. */
+     * packets, the safe maximum for this core. HCTSIZ.XferSize is 19 bits,
+     * so a chunk must also stay under 512K; 511 high-speed packets already
+     * do, but the cap is kept explicit should either limit ever change. */
     if (chunk_max > 511 * mps)
         chunk_max = 511 * mps;
+    if (chunk_max > HCTSIZ_XFERSIZE_MASK)
+        chunk_max = HCTSIZ_XFERSIZE_MASK - (HCTSIZ_XFERSIZE_MASK % mps);
 
     if (s->done >= io->iouh_Length) {
         n = 0;                      /* the terminating zero-length packet */
@@ -598,14 +603,28 @@ static void chunk_result(struct DWC2Unit *unit, struct Dwc2BulkSlot *s,
     if (hcint & HCINT_STALL)  { bulk_done(unit, s, UHIOERR_STALL, hcint, res->hctsiz);     return; }
     if (hcint & HCINT_BBLERR) { bulk_done(unit, s, UHIOERR_BABBLE, hcint, res->hctsiz);    return; }
     if (hcint & HCINT_AHBERR) { bulk_done(unit, s, UHIOERR_HOSTERROR, hcint, res->hctsiz); return; }
-    if (hcint & HCINT_DATATGLERR) {
+    /* A toggle error on an IN is the device sending again a packet whose
+     * ACK it missed; the core drops the copy. It is not a reason to fail the
+     * transfer (Synopsys programming model, bulk/control IN in DMA mode). */
+    if ((hcint & HCINT_DATATGLERR) && !dir_in) {
         bulk_done(unit, s, UHIOERR_HOSTERROR, hcint, res->hctsiz);
         return;
     }
 
     if (hcint & HCINT_XACTERR) {
         /* CRC, bit stuffing or no handshake. Resume from where the bus
-         * actually got to; the toggle already reflects it. */
+         * actually got to; the toggle already reflects it.
+         *
+         * The core sets ACK and NAK in HCINT even while they are masked. If
+         * either is set beside the error, the device answered during this
+         * chunk, so the errors are not consecutive: the count starts again
+         * at one (Synopsys programming model, bulk/control in DMA mode). On
+         * an IN a toggle error counts the same way. */
+        if (hcint & (HCINT_ACK | HCINT_NAK |
+                     (dir_in ? HCINT_DATATGLERR : 0))) {
+            s->errs = 0;
+            dwc2_xact_restart(unit, "bulk", hcint);
+        }
         if (++s->errs >= XACT_RETRIES) {
             bulk_done(unit, s, UHIOERR_CRCERROR, hcint, res->hctsiz);
             return;
