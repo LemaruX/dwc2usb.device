@@ -280,7 +280,7 @@ static BYTE split_packet(struct DWC2Unit *unit, struct Dwc2BulkSlot *s, int ch,
     err = dwc2_split_retry(unit, ch, io, bulk_hcchar(io), dir_in,
                            xfer | (1UL << HCTSIZ_PKTCNT_SHIFT) |
                            (data1 ? HCTSIZ_PID_DATA1 : HCTSIZ_PID_DATA0),
-                           dwc2_dma_bus(phys), deadline, res);
+                           dwc2_dma_bus(unit, phys), deadline, res);
     maplen = xfer ? xfer : 4;
     CachePostDMA(buf, &maplen, flags);
 
@@ -481,7 +481,7 @@ static void chunk_start(struct DWC2Unit *unit, struct Dwc2BulkSlot *s, int ch,
                 note_out(unit);
                 dwc2_chan_start(unit, ch, bulk_hcchar(io),
                                 xfer | (pkts << HCTSIZ_PKTCNT_SHIFT) | pid,
-                                dwc2_dma_bus(phys) + off);
+                                dwc2_dma_bus(unit, phys) + off);
                 return;
             }
             /* Not one contiguous run as the DMA sees it: copy instead. */
@@ -496,7 +496,7 @@ static void chunk_start(struct DWC2Unit *unit, struct Dwc2BulkSlot *s, int ch,
     phys = CachePreDMA(buf, &maplen, dir_in ? 0 : DMA_ReadFromRAM);
     dwc2_chan_start(unit, ch, bulk_hcchar(io),
                     xfer | (pkts << HCTSIZ_PKTCNT_SHIFT) | pid,
-                    dwc2_dma_bus(phys));
+                    dwc2_dma_bus(unit, phys));
 }
 
 /* Release the chunk's channel, doing the post-DMA cache work and carrying the

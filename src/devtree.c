@@ -157,14 +157,52 @@ static const char * const intc_paths[] = {
     NULL
 };
 
+/*
+ * BCM2712 (Raspberry Pi 5 / CM5) under Emu68 exposes the mapped DWC2 OTG
+ * controller, GIC-400 INTID, mailbox and 1MHz system timer directly as
+ * 68k-visible addresses under /emu68/bcm2712-dwc2.
+ */
+static ULONG dt_emu68_dwc2_u32(APTR dtbase, const char *propname)
+{
+    APTR key, prop;
+    ULONG val = 0;
+
+    if (!dtbase)
+        return 0;
+
+    key = DT_OpenKey(dtbase, (CONST_STRPTR)"/emu68/bcm2712-dwc2");
+    if (!key)
+        return 0;
+
+    prop = DT_FindProperty(dtbase, key, (CONST_STRPTR)propname);
+    if (prop && DT_GetPropLen(dtbase, prop) >= 4)
+        val = *(const ULONG *)DT_GetPropValue(dtbase, prop);
+
+    DT_CloseKey(dtbase, key);
+    return val;
+}
+
 APTR dwc2_dt_find_usb(APTR dtbase)
 {
+    ULONG pi5_reg = dt_emu68_dwc2_u32(dtbase, "reg");
+
+    if (pi5_reg) {
+        DBGF("dwc2usb: /emu68/bcm2712-dwc2 -> 0x%08lx\n", pi5_reg);
+        return (APTR)pi5_reg;
+    }
     return dt_base_for(dtbase, usb_paths);
 }
 
 APTR dwc2_dt_find_intc(APTR dtbase)
 {
+    if (dt_emu68_dwc2_u32(dtbase, "gic-irq"))
+        return NULL;
     return dt_base_for(dtbase, intc_paths);
+}
+
+ULONG dwc2_dt_find_gic_irq(APTR dtbase)
+{
+    return dt_emu68_dwc2_u32(dtbase, "gic-irq");
 }
 
 /*
@@ -174,9 +212,16 @@ APTR dwc2_dt_find_intc(APTR dtbase)
 ULONG dwc2_dt_usb_interrupts(APTR dtbase, ULONG *out, ULONG max)
 {
     const char * const *path;
+    ULONG gic_irq;
 
     if (!dtbase)
         return 0;
+
+    gic_irq = dt_emu68_dwc2_u32(dtbase, "gic-irq");
+    if (gic_irq && max >= 1) {
+        out[0] = gic_irq;
+        return 1;
+    }
 
     for (path = usb_paths; *path; path++) {
         APTR key = DT_OpenKey(dtbase, (CONST_STRPTR)*path);
@@ -202,6 +247,12 @@ ULONG dwc2_dt_usb_interrupts(APTR dtbase, ULONG *out, ULONG max)
 
 APTR dwc2_dt_find_mailbox(APTR dtbase)
 {
+    ULONG pi5_mbox = dt_emu68_dwc2_u32(dtbase, "mailbox");
+
+    if (pi5_mbox) {
+        DBGF("dwc2usb: /emu68/bcm2712-dwc2 mailbox -> 0x%08lx\n", pi5_mbox);
+        return (APTR)pi5_mbox;
+    }
     return dt_base_for(dtbase, mbox_paths);
 }
 
@@ -215,5 +266,9 @@ static const char * const systimer_paths[] = {
 
 APTR dwc2_dt_find_systimer(APTR dtbase)
 {
+    ULONG pi5_timer = dt_emu68_dwc2_u32(dtbase, "systimer");
+
+    if (pi5_timer)
+        return (APTR)pi5_timer;
     return dt_base_for(dtbase, systimer_paths);
 }

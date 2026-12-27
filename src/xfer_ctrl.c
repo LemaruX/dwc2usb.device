@@ -317,7 +317,7 @@ static void stage_start(struct DWC2Unit *unit)
         phys = CachePreDMA(c->buf, &maplen, c->dmaflags);
     }
     c->running = TRUE;
-    dwc2_chan_start(unit, CH_CTRL, hcchar, hctsiz, dwc2_dma_bus(phys));
+    dwc2_chan_start(unit, CH_CTRL, hcchar, hctsiz, dwc2_dma_bus(unit, phys));
 }
 
 /* The stage's channel has stopped: make what the controller wrote visible. */
@@ -498,7 +498,7 @@ static void split_step(struct DWC2Unit *unit, ULONG now)
     rc = dwc2_split_xact(unit, CH_CTRL, io,
                          c->hcchar | (dir_in ? HCCHAR_EPDIR_IN : 0), dir_in,
                          FALSE, xfer | (1UL << HCTSIZ_PKTCNT_SHIFT) | pid,
-                         dwc2_dma_bus(phys), &res);
+                         dwc2_dma_bus(unit, phys), &res);
     maplen = xfer ? xfer : 4;
     CachePostDMA(buf, &maplen, flags);
 

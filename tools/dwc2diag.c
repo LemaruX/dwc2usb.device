@@ -92,19 +92,21 @@ static void dump_irq(const struct Dwc2Info *info)
     if (!info->di_UsbIrqCells)
         printf(" (not found)");
     printf("\n");
-    if (!info->di_IntcBase)
-        return;
-
-    printf("  enabled  bank1 (GPU 0-31): ");  print_bits(info->di_IrqEn1, 0);
-    printf("\n  enabled  bank2 (GPU 32-63):"); print_bits(info->di_IrqEn2, 32);
-    printf("\n  enabled  basic 0x%08lx   FIQ ctl 0x%08lx\n",
-           (unsigned long)info->di_IrqEnBasic, (unsigned long)info->di_FiqCtl);
-    printf("  pending  bank1:");  print_bits(info->di_IrqPend1, 0);
-    printf("\n  pending  bank2:");  print_bits(info->di_IrqPend2, 32);
-    printf("\n  pending  basic 0x%08lx\n", (unsigned long)info->di_IrqBasicPend);
-    printf("  USB (GPU IRQ 9): %s, %s\n",
-           (info->di_IrqEn1 & (1UL << 9)) ? "ENABLED" : "not enabled",
-           (info->di_IrqPend1 & (1UL << 9)) ? "pending" : "not pending");
+    if (info->di_IntcBase) {
+        printf("  enabled  bank1 (GPU 0-31): ");  print_bits(info->di_IrqEn1, 0);
+        printf("\n  enabled  bank2 (GPU 32-63):"); print_bits(info->di_IrqEn2, 32);
+        printf("\n  enabled  basic 0x%08lx   FIQ ctl 0x%08lx\n",
+               (unsigned long)info->di_IrqEnBasic, (unsigned long)info->di_FiqCtl);
+        printf("  pending  bank1:");  print_bits(info->di_IrqPend1, 0);
+        printf("\n  pending  bank2:");  print_bits(info->di_IrqPend2, 32);
+        printf("\n  pending  basic 0x%08lx\n", (unsigned long)info->di_IrqBasicPend);
+        printf("  USB (GPU IRQ 9): %s, %s\n",
+               (info->di_IrqEn1 & (1UL << 9)) ? "ENABLED" : "not enabled",
+               (info->di_IrqPend1 & (1UL << 9)) ? "pending" : "not pending");
+    } else if (info->di_UsbIrqCells == 1 && info->di_UsbIrq[0] >= 32) {
+        printf("  controller: GIC-400 (BCM2712 SPI INTID %lu)\n",
+               (unsigned long)info->di_UsbIrq[0]);
+    }
     printf("  driver interrupt mode: %s, %lu interrupts taken\n",
            info->di_IrqOn ? "ON" : "off", (unsigned long)info->di_IrqCount);
     if (info->di_Size >= sizeof(struct Dwc2Info)) {

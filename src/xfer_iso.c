@@ -672,7 +672,7 @@ static void slot_prepare(struct DWC2Unit *unit, struct Dwc2IsoStream *s, int k)
      */
     sl->hcchar = hcchar;
     sl->hctsiz = xfer | (1UL << HCTSIZ_PKTCNT_SHIFT) | HCTSIZ_PID_DATA0;
-    sl->hcdma  = dwc2_dma_bus(phys);
+    sl->hcdma  = dwc2_dma_bus(unit, phys);
     sl->hcint_begin = 0;
     sl->state  = DWC2_SLOT_READY;
 }
