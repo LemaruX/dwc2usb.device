@@ -2,8 +2,9 @@
 
 dwc2usb.device is a Poseidon/Neptune USB host controller driver (HCD) for the
 Synopsys DWC2 USB core in the Raspberry Pi 3 family (Pi 3B, 3B+, 3A+,
-Zero 2 W), running AmigaOS under PiStorm with Emu68. One binary works both
-loaded from `DEVS:USBHardware` and placed in a Kickstart ROM.
+Zero 2 W) and the Pi 5 / CM5, running AmigaOS under PiStorm with Emu68. One
+binary works on all of them, both loaded from `DEVS:USBHardware` and placed in
+a Kickstart ROM.
 
 This file is for people who want to build it or read the code. To install and
 use the driver, see [README.md](README.md).

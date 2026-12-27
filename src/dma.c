@@ -25,11 +25,14 @@
 
 #include "dwc2usb.h"
 
-/* `phys` is what CachePreDMA returned for the buffer. On Emu68 that is the
- * buffer's own address (verified), which lies well under 1GB, so masking the
- * top two bits and applying the alias is exact. */
-ULONG dwc2_dma_bus(APTR phys)
+/* `phys` is what CachePreDMA returned for the buffer. On BCM2712 (Pi 5 / CM5)
+ * the DWC2 sits on the AXI bus with 1:1 identity DMA into ARM RAM. On BCM2837
+ * (Pi 3 / Pi Zero 2 W) it is a VideoCore peripheral requiring the 0xC0000000
+ * uncached bus alias. */
+ULONG dwc2_dma_bus(struct DWC2Unit *unit, APTR phys)
 {
+    if (unit && unit->du_Pi5Mode)
+        return (ULONG)phys;
     return ((ULONG)phys & 0x3FFFFFFFUL) | 0xC0000000UL;
 }
 
@@ -91,17 +94,18 @@ static ULONG pi_ram_windows(struct ExecBase *SysBase, ULONG *lo, ULONG *hi)
         return 0;
 
     while (pos + ac + sc <= cells && n < MAX_WINDOWS) {
-        ULONG base = dwc2_dt_number(&reg[pos], ac);
-        ULONG size = dwc2_dt_number(&reg[pos + ac], sc);
+        ULONG base    = dwc2_dt_number(&reg[pos], ac);
+        ULONG size    = dwc2_dt_number(&reg[pos + ac], sc);
+        ULONG size_hi = (sc > 1) ? reg[pos + ac] : 0;
 
         pos += ac + sc;
         /* An upper address cell that is non-zero is above 4GB: not ours. */
         if (ac > 1 && reg[pos - ac - sc] != 0)
             continue;
-        if (size == 0)
+        if (size == 0 && size_hi == 0)
             continue;
         lo[n] = base;
-        hi[n] = (base + size < base) ? 0xFFFFFFFFUL : base + size;
+        hi[n] = (size_hi != 0 || base + size < base) ? 0xFFFFFFFFUL : base + size;
         n++;
     }
     return n;

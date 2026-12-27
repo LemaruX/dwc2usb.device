@@ -176,6 +176,8 @@ struct DWC2Unit *dwc2_unit_create(struct DWC2Device *dd, APTR regs)
             unit->du_SplitBuf = (UBYTE *)(((ULONG)unit->du_SplitAlloc + 63) & ~63UL);
 
         /* Where interrupt mode would take its interrupt from, if asked. */
+        unit->du_Pi5Mode = dd->dd_Hw.pi5_mode;
+        unit->du_GicIrq  = dd->dd_Hw.gic_irq;
         dwc2_hw_irq_source(dd, &unit->du_IrqIntc, &unit->du_IrqBit);
     }
     dwc2_intr_init(unit);

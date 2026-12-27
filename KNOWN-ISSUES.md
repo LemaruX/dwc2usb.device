@@ -223,7 +223,8 @@ Pulling out a USB sound card mid-playback leaves the player unable to quit, and
 the hub it was plugged into stops noticing new devices, until you reboot. This
 is a lock-up between Poseidon's hub and audio classes while the card is being
 removed; the USB driver keeps working (other devices on the same hub carry on).
-**Quit the player before unplugging the sound card.**
+**Quit the player before unplugging the sound card.** Neptune 6.5's release
+notes list a fix for this.
 
 
 ## Not this driver: harsh, distorted sound with a high channel count in AHI

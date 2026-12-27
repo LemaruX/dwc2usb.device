@@ -437,7 +437,8 @@ begin_io(struct Library *dev asm("a6"), struct IORequest *io0 asm("a1"))
     case UHCMD_QUERYDEVICE:
         /* Answered here rather than on the task: it touches no hardware and
          * Poseidon issues it synchronously before anything else exists. */
-        io->iouh_Req.io_Error = dwc2_query_device(io, dd->dd_State);
+        io->iouh_Req.io_Error = dwc2_query_device(io, dd->dd_State,
+                                                  dd->dd_Hw.pi5_mode);
         break;
 
     case DWC2CMD_GETLOG:

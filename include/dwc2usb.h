@@ -560,8 +560,10 @@ struct Dwc2SplitSlot {
 /* The devicetree results bring-up records (src/unit.c). */
 struct Dwc2Hw {
     UBYTE   stage;              /* how far bring-up got (Dwc2Diag) */
+    BOOL    pi5_mode;           /* TRUE on BCM2712 (Pi 5 / CM5): 1:1 DMA, GIC */
     APTR    mbox;               /* mailbox registers */
     APTR    intc;               /* Pi 3 ARM interrupt controller */
+    ULONG   gic_irq;            /* Pi 5 / CM5 GIC-400 INTID (0 = legacy intc) */
     ULONG   usbirq[3];          /* the USB node's "interrupts" cells */
     ULONG   usbirq_n;
 };
@@ -843,9 +845,12 @@ struct DWC2Unit
     BOOL                    du_IrqForIso;
 
     /* Interrupt mode (src/irq.c). On by default; DWC2CMD_SETIRQ switches it. */
-    struct Interrupt        du_IrqServer;   /* on the INTB_EXTER chain */
+    struct Interrupt        du_IrqServer;   /* INTB_EXTER (Pi 3) or gic400 (Pi 5) */
     APTR                    du_IrqIntc;     /* Pi 3 ARM interrupt controller */
     ULONG                   du_IrqBit;      /* USB's bit in its bank-1 regs */
+    BOOL                    du_Pi5Mode;     /* BCM2712: 1:1 DMA + GIC-400 */
+    ULONG                   du_GicIrq;      /* Pi 5 / CM5 GIC-400 INTID */
+    struct Library         *du_GicBase;     /* open gic400.library while IRQ on */
     ULONG                   du_IrqSigMask;  /* the server wakes the task */
     volatile ULONG          du_IrqCount;    /* bumped by the server */
     ULONG                   du_IrqStormMark, du_IrqStormTime;
@@ -1107,9 +1112,9 @@ LONG dwc2_intr_next_wake(struct DWC2Unit *unit);
 LONG dwc2_intr_wake_us(struct DWC2Unit *unit);
 void dwc2_intr_abort(struct DWC2Unit *unit, BOOL all);
 
-/* src/dma.c - VideoCore bus address for the DWC2's DMA engine, from the
- * address CachePreDMA returned. */
-ULONG dwc2_dma_bus(APTR phys);
+/* src/dma.c - DMA bus address for the DWC2's DMA engine (1:1 on BCM2712,
+ * VideoCore 0xC0000000 alias on BCM2837), from the address CachePreDMA returned. */
+ULONG dwc2_dma_bus(struct DWC2Unit *unit, APTR phys);
 APTR  dwc2_dma_alloc(struct DWC2Device *dd, ULONG size);   /* in Pi RAM; release with FreeMem */
 BOOL  dwc2_dma_reachable(struct DWC2Device *dd, APTR p, ULONG len);   /* wholly in Pi RAM? */
 BOOL  dwc2_tt_error(BYTE err);
@@ -1138,7 +1143,7 @@ BYTE dwc2_roothub_set_port_feature(struct DWC2Unit *unit, UWORD feature);
 BYTE dwc2_roothub_clear_port_feature(struct DWC2Unit *unit, UWORD feature);
 
 /* src/query.c */
-BYTE dwc2_query_device(struct IOUsbHWReq *io, UWORD state);
+BYTE dwc2_query_device(struct IOUsbHWReq *io, UWORD state, BOOL pi5_mode);
 
 /* src/unit.c */
 struct Dwc2Info;

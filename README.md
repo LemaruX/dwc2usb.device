@@ -2,33 +2,24 @@
 
 A USB host controller driver for **Poseidon** (and **Neptune**), for Amigas
 accelerated by a **PiStorm running Emu68** on a **Raspberry Pi 3-family**
-board (Pi Zero 2 W, Pi 3A+, Pi 3B). It drives the Pi's own USB controller, the
-Synopsys DWC2, so the USB stack can use keyboards, mice, hubs, mass storage,
-USB audio and more through it.
+board (Pi Zero 2 W, Pi 3A+, Pi 3B) or a **Pi 5 / CM5**. It drives the Pi's own
+USB controller, the Synopsys DWC2, so the USB stack can use keyboards, mice,
+hubs, mass storage, USB audio and more through it.
 
-**Version 0.14, build 1724. This is a test release.** It works well on the
+**Version 0.15, build 1454. This is a test release.** It works well on the
 machines it has been tested on, but it has not seen many setups yet. Reports
 are welcome: see [Reporting a problem](#reporting-a-problem).
 
 Pi 4 / CM4 users do not need this: use the Emu68 xHCI driver instead.
 
 
-## What's new in 0.14
+## What's new in 0.15
 
-- **Bug fix: devices plugged straight into the Pi that ask to be checked
-  every 1 or 2 milliseconds** (1000Hz gaming mice, the button part of some
-  sound cards) were checked noticeably less often than they asked for - in
-  testing, only about two thirds of the time. They now get close to the rate
-  they ask for.
-- **Bug fix: since 0.13, unplugging a device from the Pi's own port made the
-  driver reset the whole USB controller** as if the port had failed. It was
-  harmless, but it made reconnecting slower than it needs to be. An ordinary
-  unplug is no longer treated as a fault; the automatic recovery from a real
-  port fault still works as before.
-- **Less CPU used while waiting for devices to answer:** a device checked
-  every millisecond now costs about half as much CPU as in 0.13.
+- **Raspberry Pi 5 / CM5 support**, contributed by Claude Schwarz, creator of
+  the PiStorm. It requires a version of Emu68 with Pi 5 support.
 
-Audio and USB sticks measured the same as 0.13.
+Nothing changes for the Pi 3 and Pi Zero 2 W: in testing, USB sticks, audio,
+mice, keyboards and CPU use were all the same as with 0.14.
 
 The changes in earlier versions are listed in [CHANGES.md](CHANGES.md).
 
@@ -44,8 +35,8 @@ The changes in earlier versions are listed in [CHANGES.md](CHANGES.md).
 - **USB audio** through `usbaudio.class` and AHI: directly on the Pi's port,
   behind a full-speed hub, or behind a high-speed hub.
 - **Mass storage**: with large files, up to about 31 MB/s reading and
-  12 MB/s writing with a USB 2.0 stick behind a hub (Poseidon 4.5, or a 6.x
-  stack with the stick-speed fix - see Known issues). A USB CD-ROM has also
+  12 MB/s writing with a USB 2.0 stick behind a hub (Neptune or Poseidon 4.5;
+  slower under Poseidon 6.0-6.2 - see Known issues). A USB CD-ROM has also
   been used.
 - **Reported by users:** a **Logitech C505e webcam** with a live picture in
   Neptune's USBVideo, and the **Pi 3B's onboard Ethernet** (LAN9514) with
@@ -57,9 +48,9 @@ The changes in earlier versions are listed in [CHANGES.md](CHANGES.md).
 | | |
 |---|---|
 | Pi boards | Pi Zero 2 W, Pi 3A+; Pi 3B reported working |
-| Emu68 | 1.0.7 |
+| Emu68 | 1.0.7 and 1.1 beta versions |
 | AmigaOS | 3.2 |
-| USB stack | Poseidon 4.5, 6.1 and 6.2; Neptune 6.3 reported working |
+| USB stack | Neptune 6.5 and Poseidon 6.2; Poseidon 4.5 and 6.1 with earlier versions of this driver |
 | Devices | SanDisk Cruzer Fit, Lexar and Kingston DataTraveler 3.0 USB sticks, Logitech USB mouse, Logitech Unifying receiver (K400 keyboard), IBM USB keyboard with TrackPoint, two different USB sound cards, a USB CD-ROM, USB 2.0 hubs with Terminus (1A40:0101), 214B:7260, WCH (1A86:8098) and Genesys (05E3:0608) chips |
 | Hubs found faulty | Genesys 05E3:0610 ("USB2.1 Hub") - see Known issues |
 
@@ -67,6 +58,8 @@ The changes in earlier versions are listed in [CHANGES.md](CHANGES.md).
 ## Requirements
 
 - A PiStorm with a Pi Zero 2 W or Pi 3-family board, running **Emu68**.
+- Or a PiStorm with a **Pi 5 / CM5**, running a version of Emu68 with Pi 5
+  support.
 - **Poseidon** (4.5 or later) or **Neptune**, installed and working.
 - For audio: **AHI**, and a USB sound card that the stack's `usbaudio.class`
   supports.
@@ -230,8 +223,8 @@ the USB stack.
 ## Thanks
 
 - **Claude Schwarz**, for creating the PiStorm, which this whole project
-  runs on, and for his ideas and code that cut the driver's CPU use while
-  audio plays in 0.13.
+  runs on, for the Raspberry Pi 5 / CM5 support, and for his ideas and code
+  that cut the driver's CPU use while audio plays.
 - **flype**, for the design that lets one driver file work from a Kickstart
   ROM. His [smsc95xx.class](https://github.com/flype44/smsc95xx.class) brings
   the Pi 3B's onboard Ethernet to Poseidon through this driver, and his

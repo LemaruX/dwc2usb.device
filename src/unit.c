@@ -251,8 +251,11 @@ BOOL dwc2_hw_init(struct DWC2Device *dd, APTR *regs_out)
     }
     dd->dd_RegsBase = regs;      /* recorded early so diagnostics can read it */
 
+    hw->gic_irq  = dwc2_dt_find_gic_irq(dtbase);
+    hw->pi5_mode = (hw->gic_irq != 0);
+
     mbox = dwc2_dt_find_mailbox(dtbase);
-    if (!mbox) {
+    if (!mbox && !hw->pi5_mode) {
         hw->stage = DWC2_STAGE_NO_MBOX_NODE;
         DBGF("dwc2usb: no mailbox node in devicetree\n");
         return FALSE;
@@ -262,8 +265,12 @@ BOOL dwc2_hw_init(struct DWC2Device *dd, APTR *regs_out)
     /* Where the USB interrupt comes from; src/irq.c enables it there. */
     hw->intc     = dwc2_dt_find_intc(dtbase);
     hw->usbirq_n = dwc2_dt_usb_interrupts(dtbase, hw->usbirq, 3);
-    DBGF("dwc2usb: intc at 0x%08lx, usb interrupts (%ld cells) %08lx %08lx\n",
-         (ULONG)hw->intc, hw->usbirq_n, hw->usbirq[0], hw->usbirq[1]);
+    if (hw->pi5_mode) {
+        DBGF("dwc2usb: BCM2712 mode (1:1 DMA, GIC-400 IRQ %lu)\n", hw->gic_irq);
+    } else {
+        DBGF("dwc2usb: intc at 0x%08lx, usb interrupts (%ld cells) %08lx %08lx\n",
+             (ULONG)hw->intc, hw->usbirq_n, hw->usbirq[0], hw->usbirq[1]);
+    }
 
     /*
      * The mailbox word carries the channel in its low nibble, so the buffer
@@ -285,16 +292,23 @@ BOOL dwc2_hw_init(struct DWC2Device *dd, APTR *regs_out)
         goto out_free;
     }
 
-    if (!dwc2_mbox_power_on_usb(SysBase, mbox, aligned, timer_wait_cb, &timer)) {
-        hw->stage = DWC2_STAGE_POWER_FAILED;
-        DBGF("dwc2usb: failed to power up the USB block\n");
-        goto out_timer;
+    /* On BCM2712 (Pi 5 / CM5) the DWC2 block is already powered by firmware;
+     * check GSNPSID first and only call the VPU mailbox if needed. */
+    snpsid = hw->pi5_mode ? dwc2_rd(regs, GSNPSID) : 0;
+    if ((snpsid & 0xFFFFF000UL) != 0x4F542000UL &&
+        (snpsid & 0xFFFFF000UL) != 0x4F543000UL) {
+        if (!mbox ||
+            !dwc2_mbox_power_on_usb(SysBase, mbox, aligned, timer_wait_cb, &timer)) {
+            hw->stage = DWC2_STAGE_POWER_FAILED;
+            DBGF("dwc2usb: failed to power up the USB block\n");
+            goto out_timer;
+        }
+        snpsid = dwc2_rd(regs, GSNPSID);
     }
 
     /* With the block powered, the core should identify itself. The top 16
      * bits are "OT2"/"OT3"; a wild value means we are poking the wrong
      * address and must stop before writing anything. */
-    snpsid = dwc2_rd(regs, GSNPSID);
     if ((snpsid & 0xFFFFF000UL) != 0x4F542000UL &&
         (snpsid & 0xFFFFF000UL) != 0x4F543000UL) {
         hw->stage = DWC2_STAGE_BAD_SNPSID;

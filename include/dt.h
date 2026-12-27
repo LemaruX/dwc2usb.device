@@ -91,6 +91,7 @@ APTR dwc2_dt_find_usb(APTR dtbase);
 APTR dwc2_dt_find_mailbox(APTR dtbase);
 APTR dwc2_dt_find_intc(APTR dtbase);
 APTR dwc2_dt_find_systimer(APTR dtbase);
+ULONG dwc2_dt_find_gic_irq(APTR dtbase);
 ULONG dwc2_dt_usb_interrupts(APTR dtbase, ULONG *out, ULONG max);
 
 #endif /* DWC2USB_DT_H */

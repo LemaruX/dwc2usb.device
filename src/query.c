@@ -22,6 +22,7 @@
 
 static const char dwc2_manufacturer[] = "Broadcom";
 static const char dwc2_product[]      = "BCM2837 DWC2";
+static const char dwc2_product_pi5[]  = "BCM2712 DWC2";
 static const char dwc2_description[]  = "USB 2.0 Host Controller (DWC2)";
 static const char dwc2_copyright[]    = "Open source";
 
@@ -102,7 +103,7 @@ static void answer(struct TagItem *ti, ULONG value)
  * caller's pointer; UNKNOWN TAGS ARE LEFT UNTOUCHED - see the default case
  * below for why writing through them was a wild write.
  */
-BYTE dwc2_query_device(struct IOUsbHWReq *io, UWORD state)
+BYTE dwc2_query_device(struct IOUsbHWReq *io, UWORD state, BOOL pi5_mode)
 {
     struct TagItem *list = (struct TagItem *)io->iouh_Data;
     struct TagItem *ti;
@@ -123,7 +124,7 @@ BYTE dwc2_query_device(struct IOUsbHWReq *io, UWORD state)
             break;
 
         case UHA_ProductName:
-            answer(ti, (ULONG)dwc2_product);
+            answer(ti, (ULONG)(pi5_mode ? dwc2_product_pi5 : dwc2_product));
             break;
 
         case UHA_Description:

@@ -4,6 +4,15 @@ What changed in each release, newest first. The README describes the current
 version; known problems are in [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
 
 
+## 0.15
+
+- **Raspberry Pi 5 / CM5 support**, contributed by Claude Schwarz, creator of
+  the PiStorm. It requires a version of Emu68 with Pi 5 support.
+
+Nothing changes for the Pi 3 and Pi Zero 2 W: in testing, USB sticks, audio,
+mice, keyboards and CPU use were all the same as with 0.14.
+
+
 ## 0.14
 
 - **Bug fix: devices plugged straight into the Pi that ask to be checked

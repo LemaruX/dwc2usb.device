@@ -507,7 +507,7 @@ static void attempt_split(struct DWC2Unit *unit, struct Dwc2IntSlot *s, int ch,
     rc = dwc2_split_xact(unit, ch, io, intr_hcchar(io), dir_in, TRUE,
                          xfer | (1UL << HCTSIZ_PKTCNT_SHIFT) |
                          (data1 ? HCTSIZ_PID_DATA1 : HCTSIZ_PID_DATA0),
-                         dwc2_dma_bus(phys), &res);
+                         dwc2_dma_bus(unit, phys), &res);
     maplen = xfer ? xfer : 4;
     CachePostDMA(buf, &maplen, flags);
 
@@ -578,7 +578,7 @@ static void run_batch(struct DWC2Unit *unit, struct Dwc2IntSlot **sl, int nb,
         j->hcchar  = intr_hcchar(io);
         j->hctsiz  = xfers[i] | (1UL << HCTSIZ_PKTCNT_SHIFT) |
                      (d1[i] ? HCTSIZ_PID_DATA1 : HCTSIZ_PID_DATA0);
-        j->dma_bus = dwc2_dma_bus(phys);
+        j->dma_bus = dwc2_dma_bus(unit, phys);
     }
 
     unit->du_SplitWinUf += dwc2_split_batch(unit, batch_jobs, nb, mask);
@@ -630,7 +630,7 @@ static void attempt_start(struct DWC2Unit *unit, struct Dwc2IntSlot *s, int ch,
     maplen = xfer ? xfer : 4;
     phys = CachePreDMA(buf, &maplen, dir_in ? 0 : DMA_ReadFromRAM);
     dwc2_chan_start(unit, ch, hcchar, xfer | (pkts << HCTSIZ_PKTCNT_SHIFT) | pid,
-                    dwc2_dma_bus(phys));
+                    dwc2_dma_bus(unit, phys));
 }
 
 /* Release the slot's channel after an attempt, doing the post-DMA cache work

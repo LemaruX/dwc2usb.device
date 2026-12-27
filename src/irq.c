@@ -66,6 +66,57 @@
 #define ST_CLO          0x04
 #define ST_C3           0x18
 #define ST_M3           (1UL << 3)
+#define BCM2712_ST_C3_GIC_IRQ   99UL
+
+/*
+ * gic400.library entry points (used on BCM2712 / Pi 5 / CM5).
+ * Direct LVO calls keep the driver freestanding and ROM-able (__NOLIBBASE__).
+ *   -30  AddIntServerEx(irq/d0, pri/d1, edge/d2, isr/a1)
+ *   -36  RemIntServerEx(irq/d0, isr/a1)
+ *   -54  DisableInt(irq/d0)
+ */
+static inline LONG gic_add_int_server(struct Library *base, ULONG irq,
+                                      UBYTE pri, BOOL edge,
+                                      struct Interrupt *isr)
+{
+    register struct Library  *_b  asm("a6") = base;
+    register ULONG            _d0 asm("d0") = irq;
+    register ULONG            _d1 asm("d1") = (ULONG)pri;
+    register ULONG            _d2 asm("d2") = (ULONG)edge;
+    register struct Interrupt *_a1 asm("a1") = isr;
+
+    asm volatile ("jsr -30(%%a6)"
+                  : "+r"(_d0), "+r"(_d1), "+r"(_a1)
+                  : "r"(_b), "r"(_d2)
+                  : "a0", "cc", "memory");
+    return (LONG)_d0;
+}
+
+static inline LONG gic_rem_int_server(struct Library *base, ULONG irq,
+                                      struct Interrupt *isr)
+{
+    register struct Library  *_b  asm("a6") = base;
+    register ULONG            _d0 asm("d0") = irq;
+    register struct Interrupt *_a1 asm("a1") = isr;
+
+    asm volatile ("jsr -36(%%a6)"
+                  : "+r"(_d0), "+r"(_a1)
+                  : "r"(_b)
+                  : "d1", "a0", "cc", "memory");
+    return (LONG)_d0;
+}
+
+static inline LONG gic_disable_int(struct Library *base, ULONG irq)
+{
+    register struct Library *_b  asm("a6") = base;
+    register ULONG           _d0 asm("d0") = irq;
+
+    asm volatile ("jsr -54(%%a6)"
+                  : "+r"(_d0)
+                  : "r"(_b)
+                  : "d1", "a0", "a1", "cc", "memory");
+    return (LONG)_d0;
+}
 
 /* Server priorities on INTB_EXTER. Above ciab.resource (120), so a USB or
  * pacer interrupt is served without CIA-B's register reads first, and the
@@ -127,6 +178,9 @@ ULONG __attribute__((used)) dwc2_isr_body(struct DWC2Unit *unit asm("a1"))
                 (dwc2_rd(unit->du_IrqIntc, INTC_PEND1) & unit->du_IrqBit)) {
                 dwc2_wr(unit->du_IrqIntc, INTC_DIS1, unit->du_IrqBit);
                 unit->du_IrqKilled = TRUE;
+            } else if (unit->du_GicBase && unit->du_GicIrq) {
+                gic_disable_int(unit->du_GicBase, unit->du_GicIrq);
+                unit->du_IrqKilled = TRUE;
             }
             return 0;
         }
@@ -148,6 +202,12 @@ ULONG __attribute__((used)) dwc2_isr_body(struct DWC2Unit *unit asm("a1"))
             (dwc2_rd(unit->du_IrqIntc, INTC_PEND1) & unit->du_IrqBit)) {
             if (++unit->du_StuckSeen >= STUCK_LIMIT) {
                 dwc2_wr(unit->du_IrqIntc, INTC_DIS1, unit->du_IrqBit);
+                unit->du_IrqKilled = TRUE;
+            }
+        } else if (unit->du_GicBase && unit->du_GicIrq) {
+            /* On GIC-400 our ISR is only invoked for our own SPI. */
+            if (++unit->du_StuckSeen >= STUCK_LIMIT) {
+                gic_disable_int(unit->du_GicBase, unit->du_GicIrq);
                 unit->du_IrqKilled = TRUE;
             }
         } else {
@@ -415,7 +475,7 @@ static BOOL pacer_start(struct DWC2Unit *unit)
 
     if (unit->du_PacerOn)
         return TRUE;
-    if (!st || !unit->du_IrqIntc)
+    if (!st || (!unit->du_IrqIntc && !unit->du_GicBase))
         return FALSE;
 
     unit->du_PacerServer.is_Node.ln_Type = NT_INTERRUPT;
@@ -423,6 +483,33 @@ static BOOL pacer_start(struct DWC2Unit *unit)
     unit->du_PacerServer.is_Node.ln_Name = (char *)DWC2_DEVICE_NAME;
     unit->du_PacerServer.is_Data         = unit;
     unit->du_PacerServer.is_Code         = (void (*)())dwc2_pacer_stub;
+
+    if (unit->du_GicBase) {
+        LONG err;
+
+        Disable();
+        dwc2_wr(st, ST_CS, ST_M3);                  /* drop a stale match */
+        unit->du_PacerOn = TRUE;
+        unit->du_PacerSeen = unit->du_PacerTicks;
+        unit->du_PacerSeenMs = dwc2_now_ms(unit);
+        pacer_aim_frame(unit);
+        Enable();
+        err = gic_add_int_server(unit->du_GicBase, BCM2712_ST_C3_GIC_IRQ,
+                                 0x40, FALSE, &unit->du_PacerServer);
+        if (err != 0) {
+            unit->du_PacerOn = FALSE;
+            /* Someone else has compare 3. Stay on SOF for good: without this
+             * dwc2_irq_sof() would try again on every pass. */
+            unit->du_PacerDead = TRUE;
+            DBGF("irq: C3 pacer GIC %lu failed (%ld), falling back to SOF\n",
+                 BCM2712_ST_C3_GIC_IRQ, err);
+            return FALSE;
+        }
+        DBGF("irq: system-timer pacer on (GIC %lu, instead of high-speed SOF)\n",
+             BCM2712_ST_C3_GIC_IRQ);
+        return TRUE;
+    }
+
     AddIntServer(INTB_EXTER, &unit->du_PacerServer);
 
     Disable();
@@ -444,6 +531,16 @@ static void pacer_stop(struct DWC2Unit *unit)
 
     if (!unit->du_PacerOn)
         return;
+    if (unit->du_GicBase) {
+        gic_rem_int_server(unit->du_GicBase, BCM2712_ST_C3_GIC_IRQ,
+                           &unit->du_PacerServer);
+        Disable();
+        dwc2_wr(unit->du_SysTimer, ST_CS, ST_M3);
+        unit->du_PacerOn = FALSE;
+        Enable();
+        DBGF("irq: system-timer pacer off (GIC %lu)\n", BCM2712_ST_C3_GIC_IRQ);
+        return;
+    }
     Disable();
     dwc2_wr(unit->du_IrqIntc, INTC_DIS1, ST_M3);
     dwc2_wr(unit->du_SysTimer, ST_CS, ST_M3);
@@ -461,7 +558,61 @@ BOOL dwc2_irq_enable(struct DWC2Unit *unit)
 
     if (unit->du_IrqOn)
         return TRUE;
-    if (!regs || !unit->du_IrqIntc || !unit->du_IrqBit || !unit->du_IrqSigMask) {
+    if (!regs || !unit->du_IrqSigMask) {
+        DBGF("irq: cannot enable (regs %08lx sig %08lx)\n",
+             (ULONG)regs, unit->du_IrqSigMask);
+        return FALSE;
+    }
+
+    if (unit->du_Pi5Mode && unit->du_GicIrq) {
+        struct Library *gic = OpenLibrary((CONST_STRPTR)"gic400.library", 1);
+        LONG err;
+
+        if (!gic) {
+            DBGF("irq: cannot open gic400.library v1 for GIC IRQ %lu\n",
+                 unit->du_GicIrq);
+            return FALSE;
+        }
+        unit->du_GicBase = gic;
+
+        unit->du_IrqServer.is_Node.ln_Type = NT_INTERRUPT;
+        unit->du_IrqServer.is_Node.ln_Pri  = PRI_USB;
+        unit->du_IrqServer.is_Node.ln_Name = (char *)DWC2_DEVICE_NAME;
+        unit->du_IrqServer.is_Data         = unit;
+        unit->du_IrqServer.is_Code         = (void (*)())dwc2_isr_stub;
+
+        dwc2_wr(regs, GINTSTS, IRQ_GINTMSK);
+        unit->du_GintMsk = IRQ_GINTMSK;
+        dwc2_wr(regs, GINTMSK, IRQ_GINTMSK);
+        dwc2_wr(regs, HAINTMSK, (1UL << DWC2_NUM_CHANNELS) - 1);
+        unit->du_IrqOn         = TRUE;
+        unit->du_IrqKilled     = FALSE;
+        unit->du_IrqQuiet      = FALSE;
+        unit->du_StuckSeen     = 0;
+        unit->du_SofLastFr     = 0xFFFF;
+        unit->du_IrqCount      = 0;
+        unit->du_IrqStormMark  = 0;
+        unit->du_IrqStormTime  = dwc2_now_ms(unit);
+
+        err = gic_add_int_server(gic, unit->du_GicIrq, 0x40, FALSE,
+                                 &unit->du_IrqServer);
+        if (err != 0) {
+            DBGF("irq: gic400 AddIntServerEx(%lu) failed (%ld)\n",
+                 unit->du_GicIrq, err);
+            unit->du_GintMsk = 0;
+            dwc2_wr(regs, GINTMSK, 0);
+            unit->du_IrqOn = FALSE;
+            unit->du_GicBase = NULL;
+            CloseLibrary(gic);
+            return FALSE;
+        }
+
+        dwc2_wr(regs, GAHBCFG, dwc2_rd(regs, GAHBCFG) | GAHBCFG_GLBL_INTR_EN);
+        DBGF("irq: ON (gic400 IRQ %lu, level-triggered)\n", unit->du_GicIrq);
+        return TRUE;
+    }
+
+    if (!unit->du_IrqIntc || !unit->du_IrqBit) {
         DBGF("irq: cannot enable (regs %08lx intc %08lx bit %08lx sig %08lx)\n",
              (ULONG)regs, (ULONG)unit->du_IrqIntc, unit->du_IrqBit,
              unit->du_IrqSigMask);
@@ -509,7 +660,11 @@ void dwc2_irq_disable(struct DWC2Unit *unit, const char *why)
         return;
 
     pacer_stop(unit);
-    dwc2_wr(unit->du_IrqIntc, INTC_DIS1, unit->du_IrqBit);
+    if (unit->du_GicBase) {
+        gic_disable_int(unit->du_GicBase, unit->du_GicIrq);
+    } else if (unit->du_IrqIntc) {
+        dwc2_wr(unit->du_IrqIntc, INTC_DIS1, unit->du_IrqBit);
+    }
     dwc2_wr(regs, GAHBCFG, dwc2_rd(regs, GAHBCFG) & ~GAHBCFG_GLBL_INTR_EN);
     unit->du_GintMsk = 0;
     dwc2_wr(regs, GINTMSK, 0);
@@ -520,7 +675,15 @@ void dwc2_irq_disable(struct DWC2Unit *unit, const char *why)
     unit->du_SofArmed = FALSE;
     unit->du_IrqQuiet = FALSE;
 
-    RemIntServer(INTB_EXTER, &unit->du_IrqServer);
+    if (unit->du_GicBase) {
+        struct Library *gic = unit->du_GicBase;
+
+        gic_rem_int_server(gic, unit->du_GicIrq, &unit->du_IrqServer);
+        unit->du_GicBase = NULL;
+        CloseLibrary(gic);
+    } else {
+        RemIntServer(INTB_EXTER, &unit->du_IrqServer);
+    }
 
     DBGF("irq: OFF (%s) after %ld interrupts\n", (ULONG)why, unit->du_IrqCount);
 }
@@ -587,7 +750,8 @@ void dwc2_irq_sof(struct DWC2Unit *unit, BOOL on)
                  (LONG)(now - unit->du_PacerSeenMs));
         }
     }
-    pacer = unit->du_SofHs && unit->du_SysTimer && unit->du_IrqIntc &&
+    pacer = unit->du_SofHs && unit->du_SysTimer &&
+            (unit->du_IrqIntc || unit->du_GicBase) &&
             !unit->du_PacerDead && dwc2_iso_pacer_ok(unit);
     if (unit->du_SofArmed && pacer == unit->du_PacerOn)
         return;                                     /* nothing changes */
@@ -696,12 +860,17 @@ void dwc2_reset_quiesce(struct DWC2Unit *unit)
 
     /* First the interrupts, at the Pi's controller: nothing may assert level 6
      * once the OS that would service it is gone. */
-    if (unit->du_PacerOn && unit->du_IrqIntc && unit->du_SysTimer) {
-        dwc2_wr(unit->du_IrqIntc, INTC_DIS1, ST_M3);
+    if (unit->du_PacerOn && unit->du_SysTimer) {
+        if (unit->du_GicBase)
+            gic_disable_int(unit->du_GicBase, BCM2712_ST_C3_GIC_IRQ);
+        else if (unit->du_IrqIntc)
+            dwc2_wr(unit->du_IrqIntc, INTC_DIS1, ST_M3);
         dwc2_wr(unit->du_SysTimer, ST_CS, ST_M3);
         unit->du_PacerOn = FALSE;
     }
-    if (unit->du_IrqIntc && unit->du_IrqBit)
+    if (unit->du_GicBase && unit->du_GicIrq)
+        gic_disable_int(unit->du_GicBase, unit->du_GicIrq);
+    else if (unit->du_IrqIntc && unit->du_IrqBit)
         dwc2_wr(unit->du_IrqIntc, INTC_DIS1, unit->du_IrqBit);
 
     regs = unit->du_Regs;

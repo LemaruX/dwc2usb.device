@@ -333,9 +333,12 @@ int dwc2_split_xact(struct DWC2Unit *unit, int ch, struct IOUsbHWReq *io,
                     ULONG dma_bus, struct Dwc2ChanResult *res)
 {
     APTR  regs = unit->du_Regs;
-    ULONG splt = HCSPLT_SPLTENA | HCSPLT_XACTPOS_ALL |
+    /* XACTPOS says which part of an OUT payload a start-split carries. It has
+     * no meaning for IN splits and complete-splits, so it is left 0 there. */
+    ULONG splt = HCSPLT_SPLTENA |
                  (((ULONG)io->iouh_SplitHubAddr & 0x7F) << HCSPLT_HUBADDR_SHIFT) |
                  ((ULONG)io->iouh_SplitHubPort & HCSPLT_PRTADDR_MASK);
+    ULONG ss_splt = dir_in ? splt : (splt | HCSPLT_XACTPOS_ALL);
     ULONG cs_tsiz = dir_in ? hctsiz : (hctsiz & ~HCTSIZ_XFERSIZE_MASK);
     ULONG busy = 0, xact = 0, nyets = 0, ss = 0, cs = 0, h, ss_uframe = 0;
     ULONG arm_uf = 0, want = 8;         /* 8 = no slot */
@@ -383,7 +386,7 @@ restart:
             ULONG w = dwc2_uf_since(arm_uf, t_entry);
             unit->du_SpxSlotUf += (w > 64) ? 64 : w;    /* stopped counter */
         }
-        dwc2_chan_run_split(unit, ch, hcchar, splt, hctsiz, dma_bus, PHASE_MS, res);
+        dwc2_chan_run_split(unit, ch, hcchar, ss_splt, hctsiz, dma_bus, PHASE_MS, res);
         unit->du_SplitParity = 0;           /* complete-splits: as before */
         ss = res->hcint;
         h = split_hcint(unit, ss, dir_in, FALSE);
@@ -694,7 +697,7 @@ ULONG dwc2_split_batch(struct DWC2Unit *unit, struct Dwc2SplitJob *jobs, int n,
         j->rc     = SPX_FATAL;
         j->why    = SPS_OTHER;
         j->hcchar = (j->hcchar & ~HCCHAR_MULTICNT_MASK) | HCCHAR_MULTICNT_3;
-        j->splt   = HCSPLT_SPLTENA | HCSPLT_XACTPOS_ALL |
+        j->splt   = HCSPLT_SPLTENA |
                     (((ULONG)io->iouh_SplitHubAddr & 0x7F) << HCSPLT_HUBADDR_SHIFT) |
                     ((ULONG)io->iouh_SplitHubPort & HCSPLT_PRTADDR_MASK);
         j->res.hcint = j->res.hctsiz = 0;
@@ -787,7 +790,8 @@ ULONG dwc2_split_batch(struct DWC2Unit *unit, struct Dwc2SplitJob *jobs, int n,
                      * (see dwc2_chan_start_split). */
                     unit->du_SplitParity = (UBYTE)((j->want & 1) ? 2 : 1);
                     j->arm_uf = j->armed_at = now;
-                    dwc2_chan_start_split(unit, ch, j->hcchar, j->splt,
+                    dwc2_chan_start_split(unit, ch, j->hcchar,
+                                          j->dir_in ? j->splt : (j->splt | HCSPLT_XACTPOS_ALL),
                                           j->hctsiz, j->dma_bus);
                     unit->du_SplitParity = 0;
                     if (first_arm == 0xFFFFFFFF)
