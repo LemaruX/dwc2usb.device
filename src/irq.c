@@ -40,6 +40,7 @@
 #include <proto/exec.h>
 
 #include "dwc2usb.h"
+#include "arm_intc.h"
 #include "dwc2_regs.h"
 #include <timing.h>     /* get_time(): emu68-common shim, see dwc2_reset_quiesce */
 
@@ -125,6 +126,9 @@ static inline LONG gic_disable_int(struct Library *base, ULONG irq)
 #define PRI_USB         125
 #define PRI_PACER       126
 
+/* Compare 3 of the system timer as a line of arm-intc.library: bank 1, bit 3. */
+#define AIC_LINE_C3     35
+
 /* The pacer aims this far into a microframe, so the core's frame counter has
  * certainly moved on when the server reads it (the system timer and the USB
  * clock come from different crystals). */
@@ -174,7 +178,9 @@ ULONG __attribute__((used)) dwc2_isr_body(struct DWC2Unit *unit asm("a1"))
              * the controller still shows it pending, it is stuck: cut it off
              * at the source rather than let it hold level 6 forever.
              */
-            if (unit->du_IrqIntc &&
+            if (unit->du_AicBase) {
+                /* the library judges a line that rings unclaimed */
+            } else if (unit->du_IrqIntc &&
                 (dwc2_rd(unit->du_IrqIntc, INTC_PEND1) & unit->du_IrqBit)) {
                 dwc2_wr(unit->du_IrqIntc, INTC_DIS1, unit->du_IrqBit);
                 unit->du_IrqKilled = TRUE;
@@ -198,7 +204,9 @@ ULONG __attribute__((used)) dwc2_isr_body(struct DWC2Unit *unit asm("a1"))
          * GINTMSK and the global enable stays on, so the test is "line up,
          * nothing enabled asserting it".)
          */
-        if (unit->du_IrqIntc &&
+        if (unit->du_AicBase) {
+            /* called for our line only; the library's storm guard counts it */
+        } else if (unit->du_IrqIntc &&
             (dwc2_rd(unit->du_IrqIntc, INTC_PEND1) & unit->du_IrqBit)) {
             if (++unit->du_StuckSeen >= STUCK_LIMIT) {
                 dwc2_wr(unit->du_IrqIntc, INTC_DIS1, unit->du_IrqBit);
@@ -510,6 +518,30 @@ static BOOL pacer_start(struct DWC2Unit *unit)
         return TRUE;
     }
 
+    if (unit->du_AicBase) {
+        LONG err;
+
+        Disable();
+        dwc2_wr(st, ST_CS, ST_M3);                  /* drop a stale match */
+        unit->du_PacerOn = TRUE;
+        unit->du_PacerSeen = unit->du_PacerTicks;
+        unit->du_PacerSeenMs = dwc2_now_ms(unit);
+        pacer_aim_frame(unit);
+        Enable();
+        err = AIC_AddIntServer(unit->du_AicBase, AIC_LINE_C3,
+                               &unit->du_PacerServer);
+        if (err != AICERR_OK) {
+            unit->du_PacerOn = FALSE;
+            unit->du_PacerDead = TRUE;
+            DBGF("irq: C3 pacer on arm-intc failed (%ld), falling back to SOF\n",
+                 err);
+            return FALSE;
+        }
+        DBGF("irq: system-timer pacer on (arm-intc line %ld)\n",
+             (LONG)AIC_LINE_C3);
+        return TRUE;
+    }
+
     AddIntServer(INTB_EXTER, &unit->du_PacerServer);
 
     Disable();
@@ -539,6 +571,16 @@ static void pacer_stop(struct DWC2Unit *unit)
         unit->du_PacerOn = FALSE;
         Enable();
         DBGF("irq: system-timer pacer off (GIC %lu)\n", BCM2712_ST_C3_GIC_IRQ);
+        return;
+    }
+    if (unit->du_AicBase) {
+        (void)AIC_RemIntServer(unit->du_AicBase, AIC_LINE_C3,
+                               &unit->du_PacerServer);
+        Disable();
+        dwc2_wr(unit->du_SysTimer, ST_CS, ST_M3);
+        unit->du_PacerOn = FALSE;
+        Enable();
+        DBGF("irq: system-timer pacer off (arm-intc)\n");
         return;
     }
     Disable();
@@ -624,7 +666,26 @@ BOOL dwc2_irq_enable(struct DWC2Unit *unit)
     unit->du_IrqServer.is_Node.ln_Name = (char *)DWC2_DEVICE_NAME;
     unit->du_IrqServer.is_Data         = unit;
     unit->du_IrqServer.is_Code         = (void (*)())dwc2_isr_stub;
-    AddIntServer(INTB_EXTER, &unit->du_IrqServer);
+
+#ifndef DWC2_NO_ARM_INTC
+    /*
+     * arm-intc.library, when it is installed, owns the ARM interrupt
+     * controller: it enables and disables the lines and decodes which line
+     * rang before it calls a server. Opened here, on the unit task.
+     */
+    {
+        ULONG bit = unit->du_IrqBit, line = 32;
+
+        while (!(bit & 1)) {
+            bit >>= 1;
+            line++;
+        }
+        unit->du_AicLine = line;
+        unit->du_AicBase = OpenLibrary((CONST_STRPTR)ARMINTCNAME, 0);
+    }
+#endif
+    if (!unit->du_AicBase)
+        AddIntServer(INTB_EXTER, &unit->du_IrqServer);
 
     /* Core side: which events, and every channel's halt. */
     dwc2_wr(regs, GINTSTS, IRQ_GINTMSK);            /* drop stale W1C events */
@@ -640,11 +701,28 @@ BOOL dwc2_irq_enable(struct DWC2Unit *unit)
     unit->du_IrqStormMark  = 0;
     unit->du_IrqStormTime  = dwc2_now_ms(unit);
 
-    dwc2_wr(regs, GAHBCFG, dwc2_rd(regs, GAHBCFG) | GAHBCFG_GLBL_INTR_EN);
-    dwc2_wr(unit->du_IrqIntc, INTC_EN1, unit->du_IrqBit);   /* write-1-to-set */
+    if (unit->du_AicBase) {
+        /* The library enables the line as its first server goes in: the core
+         * was cleared above and its global enable is still off. */
+        LONG err = AIC_AddIntServer(unit->du_AicBase, unit->du_AicLine,
+                                    &unit->du_IrqServer);
 
-    DBGF("irq: ON (intc %08lx bit %08lx)\n", (ULONG)unit->du_IrqIntc,
-         unit->du_IrqBit);
+        if (err != AICERR_OK) {
+            DBGF("irq: arm-intc AddIntServer(%ld) failed %ld, using INTB_EXTER\n",
+                 unit->du_AicLine, err);
+            CloseLibrary(unit->du_AicBase);
+            unit->du_AicBase = NULL;
+            AddIntServer(INTB_EXTER, &unit->du_IrqServer);
+        }
+    }
+
+    dwc2_wr(regs, GAHBCFG, dwc2_rd(regs, GAHBCFG) | GAHBCFG_GLBL_INTR_EN);
+    if (!unit->du_AicBase)
+        dwc2_wr(unit->du_IrqIntc, INTC_EN1, unit->du_IrqBit);   /* write-1-to-set */
+
+    DBGF("irq: ON via %s (intc %08lx bit %08lx line %ld)\n",
+         (ULONG)(unit->du_AicBase ? "arm-intc.library" : "INTB_EXTER"),
+         (ULONG)unit->du_IrqIntc, unit->du_IrqBit, unit->du_AicLine);
     return TRUE;
 }
 
@@ -662,6 +740,8 @@ void dwc2_irq_disable(struct DWC2Unit *unit, const char *why)
     pacer_stop(unit);
     if (unit->du_GicBase) {
         gic_disable_int(unit->du_GicBase, unit->du_GicIrq);
+    } else if (unit->du_AicBase) {
+        (void)AIC_DisableInt(unit->du_AicBase, unit->du_AicLine);
     } else if (unit->du_IrqIntc) {
         dwc2_wr(unit->du_IrqIntc, INTC_DIS1, unit->du_IrqBit);
     }
@@ -681,6 +761,12 @@ void dwc2_irq_disable(struct DWC2Unit *unit, const char *why)
         gic_rem_int_server(gic, unit->du_GicIrq, &unit->du_IrqServer);
         unit->du_GicBase = NULL;
         CloseLibrary(gic);
+    } else if (unit->du_AicBase) {
+        struct Library *aic = unit->du_AicBase;
+
+        (void)AIC_RemIntServer(aic, unit->du_AicLine, &unit->du_IrqServer);
+        unit->du_AicBase = NULL;
+        CloseLibrary(aic);
     } else {
         RemIntServer(INTB_EXTER, &unit->du_IrqServer);
     }
@@ -863,14 +949,14 @@ void dwc2_reset_quiesce(struct DWC2Unit *unit)
     if (unit->du_PacerOn && unit->du_SysTimer) {
         if (unit->du_GicBase)
             gic_disable_int(unit->du_GicBase, BCM2712_ST_C3_GIC_IRQ);
-        else if (unit->du_IrqIntc)
+        else if (unit->du_IrqIntc && !unit->du_AicBase)
             dwc2_wr(unit->du_IrqIntc, INTC_DIS1, ST_M3);
         dwc2_wr(unit->du_SysTimer, ST_CS, ST_M3);
         unit->du_PacerOn = FALSE;
     }
     if (unit->du_GicBase && unit->du_GicIrq)
         gic_disable_int(unit->du_GicBase, unit->du_GicIrq);
-    else if (unit->du_IrqIntc && unit->du_IrqBit)
+    else if (unit->du_IrqIntc && unit->du_IrqBit && !unit->du_AicBase)
         dwc2_wr(unit->du_IrqIntc, INTC_DIS1, unit->du_IrqBit);
 
     regs = unit->du_Regs;

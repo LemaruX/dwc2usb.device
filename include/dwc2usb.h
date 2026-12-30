@@ -851,6 +851,12 @@ struct DWC2Unit
     BOOL                    du_Pi5Mode;     /* BCM2712: 1:1 DMA + GIC-400 */
     ULONG                   du_GicIrq;      /* Pi 5 / CM5 GIC-400 INTID */
     struct Library         *du_GicBase;     /* open gic400.library while IRQ on */
+    /* arm-intc.library, when it is there on the Pi 3 family: the USB server and
+     * the pacer are then servers of that library on their own lines, and this
+     * driver neither sits on INTB_EXTER nor writes the interrupt controller.
+     * NULL = the original path. */
+    struct Library         *du_AicBase;
+    ULONG                   du_AicLine;     /* USB line, bank * 32 + bit */
     ULONG                   du_IrqSigMask;  /* the server wakes the task */
     volatile ULONG          du_IrqCount;    /* bumped by the server */
     ULONG                   du_IrqStormMark, du_IrqStormTime;
