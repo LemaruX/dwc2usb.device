@@ -6,20 +6,27 @@ board (Pi Zero 2 W, Pi 3A+, Pi 3B) or a **Pi 5 / CM5**. It drives the Pi's own
 USB controller, the Synopsys DWC2, so the USB stack can use keyboards, mice,
 hubs, mass storage, USB audio and more through it.
 
-**Version 0.15, build 1454. This is a test release.** It works well on the
+**Version 0.16, build 1601. This is a test release.** It works well on the
 machines it has been tested on, but it has not seen many setups yet. Reports
 are welcome: see [Reporting a problem](#reporting-a-problem).
 
 Pi 4 / CM4 users do not need this: use the Emu68 xHCI driver instead.
 
 
-## What's new in 0.15
+## What's new in 0.16
 
-- **Raspberry Pi 5 / CM5 support**, contributed by Claude Schwarz, creator of
-  the PiStorm. It requires a version of Emu68 with Pi 5 support.
+- **Uses flype's arm-intc.library when it is there** (Pi 3 family only),
+  contributed by flype. Emu68 26.0 has it built in; on older versions of Emu68
+  it can be installed separately. It lets several drivers share the Pi's
+  interrupts cleanly. Without the library the driver works as before, so
+  **Emu68 26.0 is not required**.
+- **Much faster with the library on Emu68 without a PiStorm:** flype measured
+  the Pi 3B's onboard Ethernet receiving at 10.6 MB/s instead of 0.48 MB/s.
 
-Nothing changes for the Pi 3 and Pi Zero 2 W: in testing, USB sticks, audio,
-mice, keyboards and CPU use were all the same as with 0.14.
+On a PiStorm, USB stick speed and idle CPU use are the same as with 0.15.
+While audio plays, about 2% less CPU is left for other programs.
+
+Nothing changes for the Pi 5 / CM5.
 
 The changes in earlier versions are listed in [CHANGES.md](CHANGES.md).
 
@@ -48,9 +55,9 @@ The changes in earlier versions are listed in [CHANGES.md](CHANGES.md).
 | | |
 |---|---|
 | Pi boards | Pi Zero 2 W, Pi 3A+; Pi 3B reported working |
-| Emu68 | 1.0.7 and 1.1 beta versions |
+| Emu68 | 26.0; 1.0.7 and 1.1 beta versions with earlier versions of this driver |
 | AmigaOS | 3.2 |
-| USB stack | Neptune 6.5 and Poseidon 6.2; Poseidon 4.5 and 6.1 with earlier versions of this driver |
+| USB stack | Neptune 6.5; Poseidon 4.5, 6.1 and 6.2 with earlier versions of this driver |
 | Devices | SanDisk Cruzer Fit, Lexar and Kingston DataTraveler 3.0 USB sticks, Logitech USB mouse, Logitech Unifying receiver (K400 keyboard), IBM USB keyboard with TrackPoint, two different USB sound cards, a USB CD-ROM, USB 2.0 hubs with Terminus (1A40:0101), 214B:7260, WCH (1A86:8098) and Genesys (05E3:0608) chips |
 | Hubs found faulty | Genesys 05E3:0610 ("USB2.1 Hub") - see Known issues |
 
@@ -141,6 +148,8 @@ In short:
 - **Some hubs cannot pass 48kHz audio cleanly.** If you hear constant clicks
   at 48kHz behind a hub, use 44.1kHz. Recording (a sound card's microphone)
   is not supported behind a high-speed hub.
+- **High-speed USB audio devices do not play yet.** Ordinary (full-speed) USB
+  sound cards are fine.
 - **Audio behind a high-speed hub uses more CPU** than with the sound card
   directly on the port.
 - **Low-speed devices (many keyboards and mice) are refused if the hub
@@ -229,7 +238,8 @@ the USB stack.
   ROM. His [smsc95xx.class](https://github.com/flype44/smsc95xx.class) brings
   the Pi 3B's onboard Ethernet to Poseidon through this driver, and his
   [arm-intc.library](https://github.com/flype44/arm-intc.library) brings
-  shared interrupt handling to the Pi 3 family.
+  shared interrupt handling to the Pi 3 family. He also added the support for
+  it to this driver.
 - **Michal Schulz**, for Emu68 and its devicetree.resource, which this driver
   uses to find the USB hardware.
 - **Rondoval**, for emu68-common, whose reset guard this driver uses.

@@ -4,6 +4,22 @@ What changed in each release, newest first. The README describes the current
 version; known problems are in [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
 
 
+## 0.16
+
+- **Uses flype's arm-intc.library when it is there** (Pi 3 family only),
+  contributed by flype. Emu68 26.0 has it built in; on older versions of Emu68
+  it can be installed separately. It lets several drivers share the Pi's
+  interrupts cleanly. Without the library the driver works as before, so
+  **Emu68 26.0 is not required**.
+- **Much faster with the library on Emu68 without a PiStorm:** flype measured
+  the Pi 3B's onboard Ethernet receiving at 10.6 MB/s instead of 0.48 MB/s.
+
+On a PiStorm, USB stick speed and idle CPU use are the same as with 0.15.
+While audio plays, about 2% less CPU is left for other programs.
+
+Nothing changes for the Pi 5 / CM5.
+
+
 ## 0.15
 
 - **Raspberry Pi 5 / CM5 support**, contributed by Claude Schwarz, creator of

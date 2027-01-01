@@ -31,6 +31,14 @@ of split transfer every millisecond, which this driver does not do. It works
 with the card directly on the Pi's port or behind a full-speed hub.
 
 
+## High-speed USB audio devices do not play yet
+
+Some newer USB audio interfaces connect at **high speed** (the stack's device
+list shows each device's speed). Playback on those does not work yet: almost
+none of the audio reaches the device. Ordinary USB sound cards connect at full
+speed and are not affected, whether directly on the Pi's port or behind a hub.
+
+
 ## Audio behind a high-speed hub uses more CPU
 
 Behind a high-speed hub the driver has to handle eight times as many USB timing

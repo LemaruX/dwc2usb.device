@@ -26,7 +26,7 @@ SRC    := src
 TOOLS  := tools
 
 VERSION  := 0
-REVISION := 15
+REVISION := 16
 DATE     := $(shell date +%d.%m.%Y)
 # Build time goes into the id string, so two builds from one day can be told
 # apart (a new binary only loads once the old one has been unloaded).

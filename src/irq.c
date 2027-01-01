@@ -179,7 +179,8 @@ ULONG __attribute__((used)) dwc2_isr_body(struct DWC2Unit *unit asm("a1"))
              * at the source rather than let it hold level 6 forever.
              */
             if (unit->du_AicBase) {
-                /* the library judges a line that rings unclaimed */
+                (void)AIC_DisableInt(unit->du_AicBase, unit->du_AicLine);
+                unit->du_IrqKilled = TRUE;
             } else if (unit->du_IrqIntc &&
                 (dwc2_rd(unit->du_IrqIntc, INTC_PEND1) & unit->du_IrqBit)) {
                 dwc2_wr(unit->du_IrqIntc, INTC_DIS1, unit->du_IrqBit);
@@ -205,7 +206,11 @@ ULONG __attribute__((used)) dwc2_isr_body(struct DWC2Unit *unit asm("a1"))
          * nothing enabled asserting it".)
          */
         if (unit->du_AicBase) {
-            /* called for our line only; the library's storm guard counts it */
+            /* The library calls this server for our line only. */
+            if (++unit->du_StuckSeen >= STUCK_LIMIT) {
+                (void)AIC_DisableInt(unit->du_AicBase, unit->du_AicLine);
+                unit->du_IrqKilled = TRUE;
+            }
         } else if (unit->du_IrqIntc &&
             (dwc2_rd(unit->du_IrqIntc, INTC_PEND1) & unit->du_IrqBit)) {
             if (++unit->du_StuckSeen >= STUCK_LIMIT) {
