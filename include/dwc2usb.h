@@ -857,6 +857,13 @@ struct DWC2Unit
      * NULL = the original path. */
     struct Library         *du_AicBase;
     ULONG                   du_AicLine;     /* USB line, bank * 32 + bit */
+    /* interrupt.library 2, when it is there and knows the board's interrupt
+     * controller: tried before the others, on any board. The USB server and
+     * the pacer are servers of that library, on lines it numbers from what
+     * the devicetree says. NULL = one of the paths above. */
+    struct Library         *du_IntBase;
+    ULONG                   du_IntUsb;      /* the USB line's number there */
+    ULONG                   du_IntPacer;    /* compare 3's, while the pacer is on */
     ULONG                   du_IrqSigMask;  /* the server wakes the task */
     volatile ULONG          du_IrqCount;    /* bumped by the server */
     ULONG                   du_IrqStormMark, du_IrqStormTime;

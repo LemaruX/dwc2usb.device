@@ -16,6 +16,7 @@
  */
 
 #include <exec/types.h>
+#include <exec/libraries.h>
 #include <proto/exec.h>
 
 #include "dwc2usb.h"
@@ -271,4 +272,36 @@ APTR dwc2_dt_find_systimer(APTR dtbase)
     if (pi5_timer)
         return (APTR)pi5_timer;
     return dt_base_for(dtbase, systimer_paths);
+}
+
+/* The system timer has one interrupt for each of its four compare channels. */
+#define ST_COMPATIBLE       "brcm,bcm2835-system-timer"
+#define ST_INTERRUPT_C3     3
+
+BOOL dwc2_dt_interrupt(APTR dtbase, BOOL pacer, struct DTInterrupt *out)
+{
+    const char * const *path;
+
+    if (!dtbase || ((struct Library *)dtbase)->lib_Version < DT_VERSION_2)
+        return FALSE;
+
+    if (pacer) {
+        APTR key = DT_FindKeyByCompatible(dtbase, NULL,
+                                          (CONST_STRPTR)ST_COMPATIBLE);
+
+        return key && DT_GetInterrupt(dtbase, key, ST_INTERRUPT_C3, out) == DTERR_OK;
+    }
+
+    for (path = usb_paths; *path; path++) {
+        APTR key = DT_OpenKey(dtbase, (CONST_STRPTR)*path);
+        LONG err;
+
+        if (!key)
+            continue;
+        err = DT_GetInterrupt(dtbase, key, 0, out);
+        DT_CloseKey(dtbase, key);
+        if (err == DTERR_OK)
+            return TRUE;
+    }
+    return FALSE;
 }

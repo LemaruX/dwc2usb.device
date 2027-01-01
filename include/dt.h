@@ -23,6 +23,10 @@
  *   -30  DT_GetProperty(a0,a1)         -60  DT_GetKeyName(a0)
  *                                      -66  DT_FindPropertyRecursive(a0,a1)
  *
+ * and, from version 2 of the resource on (check lib_Version before calling):
+ *
+ *   -72  DT_FindKeyByCompatible(a0,a1)  -120 DT_GetInterrupt(a0,d0,a1)
+ *
  * d0/d1/a0/a1 are scratch per the Amiga ABI, so the register inputs are
  * declared read-write and d1/a1 are clobbered.
  */
@@ -68,6 +72,34 @@
 #define DT_GetParent(base, key)         DT_CALL1(-54, APTR, base, key)
 #define DT_GetKeyName(base, key)        DT_CALL1(-60, CONST_STRPTR, base, key)
 
+/* devicetree.resource 2 */
+#define DT_VERSION_2                    2
+#define DTERR_OK                        0
+#define DT_FindKeyByCompatible(base, prev, name) \
+                                        DT_CALL2(-72, APTR, base, prev, name)
+
+/* One interrupt of a node, as DT_GetInterrupt() gives it. */
+struct DTInterrupt {
+    APTR         controller;    /* the node of the interrupt controller */
+    const ULONG *specifier;     /* the cells, in the devicetree: read only */
+    ULONG        cells;
+};
+
+static inline LONG DT_GetInterrupt(APTR base, APTR key, ULONG index,
+                                   struct DTInterrupt *interrupt)
+{
+    register APTR a6 asm("a6") = base;
+    register APTR a0 asm("a0") = key;
+    register ULONG d0 asm("d0") = index;
+    register struct DTInterrupt *a1 asm("a1") = interrupt;
+
+    asm volatile ("jsr -120(%%a6)"
+                  : "+r"(d0), "+r"(a0), "+r"(a1)
+                  : "r"(a6)
+                  : "d1", "cc", "memory");
+    return (LONG)d0;
+}
+
 /* src/devtree.c */
 
 /*
@@ -93,5 +125,13 @@ APTR dwc2_dt_find_intc(APTR dtbase);
 APTR dwc2_dt_find_systimer(APTR dtbase);
 ULONG dwc2_dt_find_gic_irq(APTR dtbase);
 ULONG dwc2_dt_usb_interrupts(APTR dtbase, ULONG *out, ULONG max);
+
+/*
+ * The USB controller's interrupt (pacer FALSE) or the one of compare 3 of the
+ * system timer (pacer TRUE), with its controller, for interrupt.library.
+ * FALSE with a devicetree.resource older than version 2, or when the tree
+ * does not say.
+ */
+BOOL dwc2_dt_interrupt(APTR dtbase, BOOL pacer, struct DTInterrupt *out);
 
 #endif /* DWC2USB_DT_H */
