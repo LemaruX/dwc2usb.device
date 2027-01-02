@@ -41,6 +41,8 @@
 
 #include "dwc2usb.h"
 #include "arm_intc.h"
+#include "interrupt_lib.h"
+#include "dt.h"
 #include "dwc2_regs.h"
 #include <timing.h>     /* get_time(): emu68-common shim, see dwc2_reset_quiesce */
 
@@ -178,7 +180,10 @@ ULONG __attribute__((used)) dwc2_isr_body(struct DWC2Unit *unit asm("a1"))
              * the controller still shows it pending, it is stuck: cut it off
              * at the source rather than let it hold level 6 forever.
              */
-            if (unit->du_AicBase) {
+            if (unit->du_IntBase) {
+                (void)INT_DisableInterrupt(unit->du_IntBase, unit->du_IntUsb);
+                unit->du_IrqKilled = TRUE;
+            } else if (unit->du_AicBase) {
                 (void)AIC_DisableInt(unit->du_AicBase, unit->du_AicLine);
                 unit->du_IrqKilled = TRUE;
             } else if (unit->du_IrqIntc &&
@@ -205,7 +210,13 @@ ULONG __attribute__((used)) dwc2_isr_body(struct DWC2Unit *unit asm("a1"))
          * GINTMSK and the global enable stays on, so the test is "line up,
          * nothing enabled asserting it".)
          */
-        if (unit->du_AicBase) {
+        if (unit->du_IntBase) {
+            /* The library calls this server for our line only. */
+            if (++unit->du_StuckSeen >= STUCK_LIMIT) {
+                (void)INT_DisableInterrupt(unit->du_IntBase, unit->du_IntUsb);
+                unit->du_IrqKilled = TRUE;
+            }
+        } else if (unit->du_AicBase) {
             /* The library calls this server for our line only. */
             if (++unit->du_StuckSeen >= STUCK_LIMIT) {
                 (void)AIC_DisableInt(unit->du_AicBase, unit->du_AicLine);
@@ -488,7 +499,7 @@ static BOOL pacer_start(struct DWC2Unit *unit)
 
     if (unit->du_PacerOn)
         return TRUE;
-    if (!st || (!unit->du_IrqIntc && !unit->du_GicBase))
+    if (!st || (!unit->du_IrqIntc && !unit->du_GicBase && !unit->du_IntBase))
         return FALSE;
 
     unit->du_PacerServer.is_Node.ln_Type = NT_INTERRUPT;
@@ -496,6 +507,40 @@ static BOOL pacer_start(struct DWC2Unit *unit)
     unit->du_PacerServer.is_Node.ln_Name = (char *)DWC2_DEVICE_NAME;
     unit->du_PacerServer.is_Data         = unit;
     unit->du_PacerServer.is_Code         = (void (*)())dwc2_pacer_stub;
+
+    if (unit->du_IntBase) {
+        struct DTInterrupt source;
+        struct InterruptRoute route;
+        LONG err = -1;
+
+        /* Compare 3's line, as the devicetree names it. */
+        if (dwc2_dt_interrupt(OpenResource((CONST_STRPTR)"devicetree.resource"),
+                              TRUE, &source))
+            err = INT_ResolveInterrupt(unit->du_IntBase, source.controller,
+                                       source.specifier, source.cells, &route);
+        if (err == INTERR_OK) {
+            Disable();
+            dwc2_wr(st, ST_CS, ST_M3);              /* drop a stale match */
+            unit->du_PacerOn = TRUE;
+            unit->du_PacerSeen = unit->du_PacerTicks;
+            unit->du_PacerSeenMs = dwc2_now_ms(unit);
+            pacer_aim_frame(unit);
+            Enable();
+            unit->du_IntPacer = route.ir_Number;
+            err = INT_AddInterruptServer(unit->du_IntBase, route.ir_Number,
+                                         route.ir_Flags, &unit->du_PacerServer);
+        }
+        if (err != INTERR_OK) {
+            unit->du_PacerOn = FALSE;
+            unit->du_PacerDead = TRUE;
+            DBGF("irq: C3 pacer on interrupt.library failed (%ld), falling back to SOF\n",
+                 err);
+            return FALSE;
+        }
+        DBGF("irq: system-timer pacer on (interrupt.library line %lu)\n",
+             unit->du_IntPacer);
+        return TRUE;
+    }
 
     if (unit->du_GicBase) {
         LONG err;
@@ -568,6 +613,16 @@ static void pacer_stop(struct DWC2Unit *unit)
 
     if (!unit->du_PacerOn)
         return;
+    if (unit->du_IntBase) {
+        (void)INT_RemInterruptServer(unit->du_IntBase, unit->du_IntPacer,
+                                     &unit->du_PacerServer);
+        Disable();
+        dwc2_wr(unit->du_SysTimer, ST_CS, ST_M3);
+        unit->du_PacerOn = FALSE;
+        Enable();
+        DBGF("irq: system-timer pacer off (interrupt.library)\n");
+        return;
+    }
     if (unit->du_GicBase) {
         gic_rem_int_server(unit->du_GicBase, BCM2712_ST_C3_GIC_IRQ,
                            &unit->du_PacerServer);
@@ -597,6 +652,80 @@ static void pacer_stop(struct DWC2Unit *unit)
     DBGF("irq: system-timer pacer off\n");
 }
 
+/*
+ * interrupt.library, when it is installed and has a module for the interrupt
+ * controller of this board: the USB line is taken as the devicetree names it,
+ * and the library's module enables, disables and decodes it. Tried first, on
+ * the unit task. FALSE leaves everything as it was, for the older paths: a
+ * devicetree.resource before version 2, no library, no module, or a line
+ * that somebody else holds with another trigger.
+ */
+static BOOL irq_enable_interrupt_library(struct DWC2Unit *unit)
+{
+    struct ExecBase *SysBase = unit->du_SysBase;
+    APTR regs = unit->du_Regs;
+    struct DTInterrupt source;
+    struct InterruptRoute route;
+    struct Library *base;
+    LONG err;
+
+    if (!dwc2_dt_interrupt(OpenResource((CONST_STRPTR)"devicetree.resource"),
+                           FALSE, &source))
+        return FALSE;
+    base = OpenLibrary((CONST_STRPTR)INTERRUPTNAME, INTERRUPT_VERSION);
+    if (!base)
+        return FALSE;
+    err = INT_ResolveInterrupt(base, source.controller, source.specifier,
+                               source.cells, &route);
+    if (err != INTERR_OK) {
+        DBGF("irq: interrupt.library has no line for USB (%ld)\n", err);
+        CloseLibrary(base);
+        return FALSE;
+    }
+
+    unit->du_IrqServer.is_Node.ln_Type = NT_INTERRUPT;
+    unit->du_IrqServer.is_Node.ln_Pri  = PRI_USB;
+    unit->du_IrqServer.is_Node.ln_Name = (char *)DWC2_DEVICE_NAME;
+    unit->du_IrqServer.is_Data         = unit;
+    unit->du_IrqServer.is_Code         = (void (*)())dwc2_isr_stub;
+
+    /* Core side: which events, and every channel's halt. */
+    dwc2_wr(regs, GINTSTS, IRQ_GINTMSK);            /* drop stale W1C events */
+    unit->du_GintMsk = IRQ_GINTMSK;
+    dwc2_wr(regs, GINTMSK, IRQ_GINTMSK);
+    dwc2_wr(regs, HAINTMSK, (1UL << DWC2_NUM_CHANNELS) - 1);
+    unit->du_IrqOn         = TRUE;
+    unit->du_IrqKilled     = FALSE;
+    unit->du_IrqQuiet      = FALSE;
+    unit->du_StuckSeen     = 0;
+    unit->du_SofLastFr     = 0xFFFF;
+    unit->du_IrqCount      = 0;
+    unit->du_IrqStormMark  = 0;
+    unit->du_IrqStormTime  = dwc2_now_ms(unit);
+    unit->du_IntBase       = base;
+    unit->du_IntUsb        = route.ir_Number;
+
+    /* The library enables the line as its first server goes in: the core was
+     * cleared above and its global enable is still off. */
+    err = INT_AddInterruptServer(base, route.ir_Number, route.ir_Flags,
+                                 &unit->du_IrqServer);
+    if (err != INTERR_OK) {
+        DBGF("irq: interrupt.library AddInterruptServer(%lu) failed (%ld)\n",
+             route.ir_Number, err);
+        unit->du_GintMsk = 0;
+        dwc2_wr(regs, GINTMSK, 0);
+        dwc2_wr(regs, HAINTMSK, 0);
+        unit->du_IrqOn   = FALSE;
+        unit->du_IntBase = NULL;
+        CloseLibrary(base);
+        return FALSE;
+    }
+
+    dwc2_wr(regs, GAHBCFG, dwc2_rd(regs, GAHBCFG) | GAHBCFG_GLBL_INTR_EN);
+    DBGF("irq: ON via interrupt.library (line %lu)\n", unit->du_IntUsb);
+    return TRUE;
+}
+
 /* Called on the unit task, which owns du_IrqSigMask. */
 BOOL dwc2_irq_enable(struct DWC2Unit *unit)
 {
@@ -610,6 +739,9 @@ BOOL dwc2_irq_enable(struct DWC2Unit *unit)
              (ULONG)regs, unit->du_IrqSigMask);
         return FALSE;
     }
+
+    if (irq_enable_interrupt_library(unit))
+        return TRUE;
 
     if (unit->du_Pi5Mode && unit->du_GicIrq) {
         struct Library *gic = OpenLibrary((CONST_STRPTR)"gic400.library", 1);
@@ -743,7 +875,9 @@ void dwc2_irq_disable(struct DWC2Unit *unit, const char *why)
         return;
 
     pacer_stop(unit);
-    if (unit->du_GicBase) {
+    if (unit->du_IntBase) {
+        (void)INT_DisableInterrupt(unit->du_IntBase, unit->du_IntUsb);
+    } else if (unit->du_GicBase) {
         gic_disable_int(unit->du_GicBase, unit->du_GicIrq);
     } else if (unit->du_AicBase) {
         (void)AIC_DisableInt(unit->du_AicBase, unit->du_AicLine);
@@ -760,7 +894,13 @@ void dwc2_irq_disable(struct DWC2Unit *unit, const char *why)
     unit->du_SofArmed = FALSE;
     unit->du_IrqQuiet = FALSE;
 
-    if (unit->du_GicBase) {
+    if (unit->du_IntBase) {
+        struct Library *base = unit->du_IntBase;
+
+        (void)INT_RemInterruptServer(base, unit->du_IntUsb, &unit->du_IrqServer);
+        unit->du_IntBase = NULL;
+        CloseLibrary(base);
+    } else if (unit->du_GicBase) {
         struct Library *gic = unit->du_GicBase;
 
         gic_rem_int_server(gic, unit->du_GicIrq, &unit->du_IrqServer);
@@ -952,14 +1092,18 @@ void dwc2_reset_quiesce(struct DWC2Unit *unit)
     /* First the interrupts, at the Pi's controller: nothing may assert level 6
      * once the OS that would service it is gone. */
     if (unit->du_PacerOn && unit->du_SysTimer) {
-        if (unit->du_GicBase)
+        if (unit->du_IntBase)
+            (void)INT_DisableInterrupt(unit->du_IntBase, unit->du_IntPacer);
+        else if (unit->du_GicBase)
             gic_disable_int(unit->du_GicBase, BCM2712_ST_C3_GIC_IRQ);
         else if (unit->du_IrqIntc && !unit->du_AicBase)
             dwc2_wr(unit->du_IrqIntc, INTC_DIS1, ST_M3);
         dwc2_wr(unit->du_SysTimer, ST_CS, ST_M3);
         unit->du_PacerOn = FALSE;
     }
-    if (unit->du_GicBase && unit->du_GicIrq)
+    if (unit->du_IntBase)
+        (void)INT_DisableInterrupt(unit->du_IntBase, unit->du_IntUsb);
+    else if (unit->du_GicBase && unit->du_GicIrq)
         gic_disable_int(unit->du_GicBase, unit->du_GicIrq);
     else if (unit->du_IrqIntc && unit->du_IrqBit && !unit->du_AicBase)
         dwc2_wr(unit->du_IrqIntc, INTC_DIS1, unit->du_IrqBit);
